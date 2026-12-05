@@ -61,6 +61,9 @@ function extractBackgroundFromImages(images: any): string | null {
   return null;
 }
 
+const CINEMETA_BASE = 'https://v3-cinemeta.strem.io';
+const ANIZIP_BASE = 'https://api.ani.zip';
+
 function normalizeShow(show: Record<string, any>, backdropUrl?: string | null) {
   const image = show.image || {};
   const rating = show.rating?.average ?? null;
@@ -69,11 +72,17 @@ function normalizeShow(show: Record<string, any>, backdropUrl?: string | null) {
   const year = premiered.length >= 4 ? premiered.slice(0, 4) : null;
   const embeddedBg = extractBackgroundFromImages(show._embedded?.images);
   const resolvedBg = backdropUrl || embeddedBg;
+  const imdbId = typeof show.externals?.imdb === 'string' && /^tt\d+$/.test(show.externals.imdb)
+    ? show.externals.imdb
+    : null;
 
   return {
     id: `tvmaze:${show.id}`,
     tvmaze_id: show.id,
     anilist_id: null as number | null,
+    tmdb_id: null as string | null,
+    imdb_id: imdbId,
+    trailer_key: null as string | null,
     subject_id: null as string | null,
     title: show.name || 'Untitled',
     media_type: 'series',
@@ -156,6 +165,260 @@ async function fetchShowBackdrop(tvmazeId: number): Promise<string | null> {
   } catch {
     return null;
   }
+}
+
+function normalizeCinemetaItem(m: Record<string, any>) {
+  const imdbId = String(m.imdb_id || m.id || '').trim();
+  const isSeries = m.type === 'series';
+  const rawYear = String(m.releaseInfo || m.year || '');
+  const yearMatch = rawYear.match(/(19|20)\d{2}/);
+  const ratingNum = Number(m.imdbRating);
+  const runtimeMatch = String(m.runtime || '').match(/(\d+)/);
+  const tmdbRaw = m.moviedb_id ? String(m.moviedb_id) : null;
+  const trailerKey = Array.isArray(m.trailers) && m.trailers[0]?.source ? String(m.trailers[0].source) : null;
+
+  return {
+    id: `cinemeta:${imdbId}`,
+    tvmaze_id: null as number | null,
+    anilist_id: null as number | null,
+    tmdb_id: tmdbRaw,
+    imdb_id: /^tt\d+$/.test(imdbId) ? imdbId : null,
+    trailer_key: trailerKey,
+    subject_id: null as string | null,
+    title: m.name || 'Untitled',
+    media_type: isSeries ? 'series' : 'movie',
+    year: yearMatch ? yearMatch[0] : null,
+    rating: Number.isFinite(ratingNum) && ratingNum > 0 ? Number(ratingNum.toFixed(1)) : null,
+    genres: Array.isArray(m.genres) ? m.genres.slice(0, 4) : [],
+    runtime: runtimeMatch ? Number(runtimeMatch[1]) : null,
+    network: typeof m.country === 'string' ? m.country : null,
+    poster: m.poster || null,
+    poster_medium: m.poster || null,
+    banner: m.background || m.poster || null,
+    summary: stripHtml(m.description || ''),
+    source: 'cinemeta',
+  };
+}
+
+async function fetchCinemetaMeta(type: 'movie' | 'series', imdbId: string) {
+  if (!/^tt\d{5,12}$/.test(imdbId)) return null;
+  const cacheKey = `cinemeta:meta:${type}:${imdbId}`;
+  const cached = getCached<any>(cacheKey);
+  if (cached !== null) return cached || null;
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 4500);
+    const resp = await fetch(`${CINEMETA_BASE}/meta/${type}/${imdbId}.json`, { signal: controller.signal });
+    clearTimeout(timer);
+    if (!resp.ok) {
+      setCached(cacheKey, '');
+      return null;
+    }
+    const json = await resp.json();
+    const meta = json?.meta || null;
+    setCached(cacheKey, meta || '');
+    return meta;
+  } catch {
+    return null;
+  }
+}
+
+async function fetchCinemetaPopularMovies() {
+  const cached = getCached<any[]>('cinemeta:movies:popular');
+  if (cached) return cached;
+  try {
+    const [topRes, yearRes] = await Promise.allSettled([
+      fetch(`${CINEMETA_BASE}/catalog/movie/top.json`).then((r) => (r.ok ? r.json() : null)),
+      fetch(`${CINEMETA_BASE}/catalog/movie/year.json`).then((r) => (r.ok ? r.json() : null)),
+    ]);
+    const raw: any[] = [];
+    if (topRes.status === 'fulfilled' && Array.isArray(topRes.value?.metas)) raw.push(...topRes.value.metas);
+    if (yearRes.status === 'fulfilled' && Array.isArray(yearRes.value?.metas)) raw.push(...yearRes.value.metas);
+    const seen = new Set<string>();
+    const list: any[] = [];
+    for (const m of raw) {
+      const id = String(m?.imdb_id || m?.id || '');
+      if (!/^tt\d+$/.test(id) || seen.has(id) || !m.poster) continue;
+      seen.add(id);
+      list.push(normalizeCinemetaItem({ ...m, type: 'movie' }));
+    }
+    return setCached('cinemeta:movies:popular', list);
+  } catch {
+    return [];
+  }
+}
+
+async function searchCinemetaCatalog(type: 'movie' | 'series', query: string) {
+  const q = query.trim();
+  if (!q) return [];
+  const cacheKey = `cinemeta:search:${type}:${q.toLowerCase()}`;
+  const cached = getCached<any[]>(cacheKey);
+  if (cached) return cached;
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 4500);
+    const resp = await fetch(
+      `${CINEMETA_BASE}/catalog/${type}/top/search=${encodeURIComponent(q)}.json`,
+      { signal: controller.signal }
+    );
+    clearTimeout(timer);
+    if (!resp.ok) return [];
+    const json = await resp.json();
+    const metas = Array.isArray(json?.metas) ? json.metas : [];
+    const normalized = metas
+      .filter((m: any) => m?.poster && /^tt\d+$/.test(String(m?.imdb_id || m?.id || '')))
+      .slice(0, 14)
+      .map((m: any) => normalizeCinemetaItem({ ...m, type }));
+    return setCached(cacheKey, normalized);
+  } catch {
+    return [];
+  }
+}
+
+async function fetchWikidataTmdbId(imdbId: string, mediaType: 'movie' | 'series' | 'anime'): Promise<string | null> {
+  if (!/^tt\d{5,12}$/.test(imdbId)) return null;
+  const cacheKey = `wd:tmdb:${mediaType}:${imdbId}`;
+  const cached = getCached<string>(cacheKey);
+  if (cached !== null) return cached || null;
+  try {
+    const prop = mediaType === 'movie' ? 'P4947' : 'P4983';
+    const sparql = `SELECT ?tmdb WHERE { ?item wdt:P345 "${imdbId}"; wdt:${prop} ?tmdb. } LIMIT 1`;
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 4500);
+    const resp = await fetch(
+      `https://query.wikidata.org/sparql?format=json&query=${encodeURIComponent(sparql)}`,
+      {
+        signal: controller.signal,
+        headers: { 'User-Agent': 'CineGlass/1.0', Accept: 'application/sparql-results+json' },
+      }
+    );
+    clearTimeout(timer);
+    if (!resp.ok) {
+      setCached(cacheKey, '');
+      return null;
+    }
+    const json = await resp.json();
+    const val = json?.results?.bindings?.[0]?.tmdb?.value;
+    const tmdb = typeof val === 'string' && /^\d+$/.test(val) ? val : '';
+    setCached(cacheKey, tmdb);
+    return tmdb || null;
+  } catch {
+    return null;
+  }
+}
+
+async function fetchAniZipMapping(anilistId: number) {
+  if (!Number.isInteger(anilistId) || anilistId <= 0) return null;
+  const cacheKey = `anizip:${anilistId}`;
+  const cached = getCached<any>(cacheKey);
+  if (cached !== null) return cached || null;
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 4500);
+    const resp = await fetch(`${ANIZIP_BASE}/mappings?anilist_id=${anilistId}`, {
+      signal: controller.signal,
+    });
+    clearTimeout(timer);
+    if (!resp.ok) {
+      setCached(cacheKey, '');
+      return null;
+    }
+    const data = await resp.json();
+    setCached(cacheKey, data || '');
+    return data || null;
+  } catch {
+    return null;
+  }
+}
+
+async function resolveExternalIds(opts: {
+  mediaType: 'movie' | 'series' | 'anime';
+  tvmazeId?: number | null;
+  anilistId?: number | null;
+  imdbId?: string | null;
+  tmdbId?: string | null;
+  title?: string | null;
+  season?: number | null;
+  episode?: number | null;
+}): Promise<{
+  tmdb_id: string | null;
+  imdb_id: string | null;
+  trailer_key: string | null;
+  embed_season: number | null;
+  embed_episode: number | null;
+}> {
+  let tmdbId = opts.tmdbId && /^\d+$/.test(opts.tmdbId) ? opts.tmdbId : null;
+  let imdbId = opts.imdbId && /^tt\d{5,12}$/.test(opts.imdbId) ? opts.imdbId : null;
+  let trailerKey: string | null = null;
+  let embedSeason = opts.season ?? null;
+  let embedEpisode = opts.episode ?? null;
+
+  if (opts.mediaType === 'anime' && opts.anilistId) {
+    const az = await fetchAniZipMapping(opts.anilistId);
+    const map = az?.mappings || {};
+    if (!tmdbId && map.themoviedb_id) tmdbId = String(map.themoviedb_id);
+    if (!imdbId && typeof map.imdb_id === 'string' && /^tt\d+$/.test(map.imdb_id)) {
+      imdbId = map.imdb_id;
+    }
+    if (opts.episode && az?.episodes?.[String(opts.episode)]) {
+      const epInfo = az.episodes[String(opts.episode)];
+      if (Number.isInteger(epInfo.seasonNumber) && epInfo.seasonNumber > 0) {
+        embedSeason = epInfo.seasonNumber;
+      }
+      if (Number.isInteger(epInfo.episodeNumber) && epInfo.episodeNumber > 0) {
+        embedEpisode = epInfo.episodeNumber;
+      }
+    }
+  }
+
+  if (!imdbId && opts.mediaType === 'series' && opts.tvmazeId) {
+    try {
+      const r = await fetch(`${TVMAZE_BASE}/shows/${opts.tvmazeId}`);
+      if (r.ok) {
+        const show = await r.json();
+        if (typeof show?.externals?.imdb === 'string' && /^tt\d+$/.test(show.externals.imdb)) {
+          imdbId = show.externals.imdb;
+        }
+      }
+    } catch {
+      // Ignore TVmaze fallback error
+    }
+  }
+
+  if ((!tmdbId || !trailerKey) && imdbId) {
+    const cmType = opts.mediaType === 'movie' ? 'movie' : 'series';
+    const meta = await fetchCinemetaMeta(cmType, imdbId);
+    if (meta) {
+      if (!tmdbId && meta.moviedb_id) tmdbId = String(meta.moviedb_id);
+      if (!trailerKey && Array.isArray(meta.trailers) && meta.trailers[0]?.source) {
+        trailerKey = String(meta.trailers[0].source);
+      }
+    }
+    if (!tmdbId) {
+      tmdbId = await fetchWikidataTmdbId(imdbId, opts.mediaType);
+    }
+  }
+
+  if (!tmdbId && opts.title) {
+    const searchType = opts.mediaType === 'movie' ? 'movie' : 'series';
+    const hits = await searchCinemetaCatalog(searchType, opts.title);
+    const firstImdb = hits[0]?.imdb_id;
+    if (firstImdb) {
+      imdbId = imdbId || firstImdb;
+      const meta = await fetchCinemetaMeta(searchType, firstImdb);
+      if (meta?.moviedb_id) tmdbId = String(meta.moviedb_id);
+      if (!trailerKey && meta?.trailers?.[0]?.source) trailerKey = String(meta.trailers[0].source);
+      if (!tmdbId) tmdbId = await fetchWikidataTmdbId(firstImdb, opts.mediaType);
+    }
+  }
+
+  return {
+    tmdb_id: tmdbId,
+    imdb_id: imdbId,
+    trailer_key: trailerKey,
+    embed_season: embedSeason,
+    embed_episode: embedEpisode,
+  };
 }
 
 async function queryAniList(query: string, variables: Record<string, unknown> = {}) {
@@ -548,13 +811,39 @@ async function startServer() {
     });
   });
 
-  app.get('/api/movie/:subjectId', async (req: Request, res: Response) => {
-    const subjectId = String(req.params.subjectId || '').trim();
+  app.get('/api/movie/:id', async (req: Request, res: Response) => {
+    const rawId = String(req.params.id || '').trim();
+    const cleanImdb = rawId.replace(/^cinemeta:/, '');
+
+    if (/^tt\d{5,12}$/.test(cleanImdb)) {
+      const meta = await fetchCinemetaMeta('movie', cleanImdb);
+      if (meta) {
+        const baseItem = normalizeCinemetaItem({ ...meta, type: 'movie' });
+        const cast = Array.isArray(meta.cast)
+          ? meta.cast.slice(0, 12).map((name: string) => ({
+              name,
+              character: 'Cast',
+              photo: null,
+            }))
+          : [];
+        return res.json({
+          ...baseItem,
+          seasons: [],
+          episodes: [],
+          cast,
+        });
+      }
+    }
+
+    const subjectId = rawId;
     const base = getCached<any>(`mb:item:${subjectId}`) || {
       id: `moviebox:${subjectId}`,
       subject_id: subjectId,
       tvmaze_id: null,
       anilist_id: null,
+      tmdb_id: null,
+      imdb_id: null,
+      trailer_key: null,
       title: 'Movie',
       media_type: 'movie',
       year: null,
@@ -573,9 +862,13 @@ async function startServer() {
         const raw = await r.json();
         const inner = raw?.subject || raw?.data || raw;
         const parsed = normalizeMovieboxEntry({ ...inner, subject_id: subjectId });
+        const merged = { ...base, ...(parsed || {}) };
+        const ids = await resolveExternalIds({ mediaType: 'movie', title: merged.title });
         return res.json({
-          ...base,
-          ...(parsed || {}),
+          ...merged,
+          tmdb_id: merged.tmdb_id || ids.tmdb_id,
+          imdb_id: merged.imdb_id || ids.imdb_id,
+          trailer_key: merged.trailer_key || ids.trailer_key,
           seasons: [],
           episodes: [],
           cast: [],
@@ -589,8 +882,19 @@ async function startServer() {
 
   app.get('/api/movies/popular', async (_req: Request, res: Response) => {
     try {
-      const results = await searchMoviebox(DEFAULT_MOVIEBOX_URL, '2024');
-      res.json({ results: results.filter((m: any) => m.media_type === 'movie').slice(0, 20) });
+      const [cmMovies, mbMovies] = await Promise.allSettled([
+        fetchCinemetaPopularMovies(),
+        checkMovieboxHealthy(DEFAULT_MOVIEBOX_URL).then((ok) =>
+          ok ? searchMoviebox(DEFAULT_MOVIEBOX_URL, '2024') : []
+        ),
+      ]);
+      const cmList = cmMovies.status === 'fulfilled' ? cmMovies.value : [];
+      const mbList =
+        mbMovies.status === 'fulfilled'
+          ? mbMovies.value.filter((m: any) => m?.media_type === 'movie')
+          : [];
+      const merged = [...cmList, ...mbList].slice(0, 48);
+      res.json({ results: merged });
     } catch {
       res.json({ results: [] });
     }
@@ -598,7 +902,7 @@ async function startServer() {
 
   app.get('/api/catalog', async (_req: Request, res: Response) => {
     try {
-      const [tvResult, animeResult, bridgeHealthy] = await Promise.all([
+      const [tvResult, animeResult, cmMovies, bridgeHealthy] = await Promise.all([
         (async () => {
           const cached = getCached<any>('tvmaze:catalog:v2');
           if (cached) return cached;
@@ -657,6 +961,7 @@ async function startServer() {
           });
         })(),
         getAnimeCatalogData().catch(() => ({ trending: [], collections: [] })),
+        fetchCinemetaPopularMovies().catch(() => []),
         checkMovieboxHealthy(DEFAULT_MOVIEBOX_URL),
       ]);
 
@@ -669,8 +974,15 @@ async function startServer() {
       }
 
       const collections = [...(tvResult.collections || [])];
+      if (Array.isArray(cmMovies) && cmMovies.length > 0) {
+        collections.splice(1, 0, {
+          id: 'cinemeta-movies',
+          title: 'أفلام عالمية جاهزة للبث',
+          items: cmMovies.slice(0, 20),
+        });
+      }
       if (animeResult.collections?.[0]) {
-        collections.splice(1, 0, animeResult.collections[0]);
+        collections.splice(Math.min(2, collections.length), 0, animeResult.collections[0]);
       }
       if (animeResult.collections?.[1]) {
         collections.splice(Math.min(4, collections.length), 0, animeResult.collections[1]);
@@ -706,12 +1018,26 @@ async function startServer() {
     }
   });
 
-  app.get('/api/anime/resolve', async (_req: Request, res: Response) => {
-    // In preview (Node/Express), anicli-api Python package runs in the Python FastAPI backend
+  app.get('/api/anime/resolve', async (req: Request, res: Response) => {
+    const anilistId = req.query.anilist_id ? Number(req.query.anilist_id) : null;
+    const episodeNum = req.query.episode ? Number(req.query.episode) : 1;
+    const title = req.query.title ? String(req.query.title) : null;
+    const ids = await resolveExternalIds({
+      mediaType: 'anime',
+      anilistId,
+      title,
+      episode: episodeNum,
+    });
+
     res.json({
       ready: false,
       bridge_connected: false,
       reason: 'anicli_not_installed',
+      tmdb_id: ids.tmdb_id,
+      imdb_id: ids.imdb_id,
+      trailer_key: ids.trailer_key,
+      embed_season: ids.embed_season ?? 1,
+      embed_episode: ids.embed_episode ?? episodeNum,
       streams: [],
       captions: [],
     });
@@ -722,11 +1048,14 @@ async function startServer() {
     if (!Number.isInteger(anilistId) || anilistId <= 0) {
       return res.status(400).json({ error: 'Invalid AniList ID' });
     }
-    const cached = getCached<any>(`anime:detail:${anilistId}`);
+    const cached = getCached<any>(`anime:detail:v2:${anilistId}`);
     if (cached) return res.json(cached);
 
     try {
-      const data = await queryAniList(ANILIST_DETAIL_QUERY, { id: anilistId });
+      const [data, az] = await Promise.all([
+        queryAniList(ANILIST_DETAIL_QUERY, { id: anilistId }),
+        fetchAniZipMapping(anilistId),
+      ]);
       const raw = data.Media;
       if (!raw) return res.status(404).json({ error: 'Anime not found' });
 
@@ -734,20 +1063,32 @@ async function startServer() {
       const studio = raw.studios?.nodes?.[0]?.name;
       if (studio) normalized.network = studio;
 
+      const azMap = az?.mappings || {};
+      const azEpisodes = az?.episodes || {};
+      normalized.tmdb_id = azMap.themoviedb_id ? String(azMap.themoviedb_id) : null;
+      normalized.imdb_id =
+        typeof azMap.imdb_id === 'string' && /^tt\d+$/.test(azMap.imdb_id) ? azMap.imdb_id : null;
+
       const streamingEps: any[] = raw.streamingEpisodes || [];
-      const totalEps = Math.min(Number(raw.episodes || streamingEps.length || 12), 200);
+      const azCount = Object.keys(azEpisodes).filter((k) => /^\d+$/.test(k)).length;
+      const totalEps = Math.min(Math.max(Number(raw.episodes || 0), streamingEps.length, azCount, 12), 200);
       const episodes = Array.from({ length: totalEps }, (_, idx) => {
+        const epNum = idx + 1;
         const metaEp = streamingEps[idx] || {};
+        const azEp = azEpisodes[String(epNum)] || {};
+        const azTitle = azEp.title?.en || azEp.title?.['x-jat'] || null;
         return {
-          id: anilistId * 10000 + idx + 1,
-          name: metaEp.title || `الحلقة ${idx + 1}`,
+          id: anilistId * 10000 + epNum,
+          name: metaEp.title || azTitle || `الحلقة ${epNum}`,
           season: 1,
-          number: idx + 1,
-          airdate: null,
-          runtime: normalized.runtime,
-          rating: null,
-          still: metaEp.thumbnail || normalized.banner || normalized.poster,
-          summary: '',
+          number: epNum,
+          embed_season: Number.isInteger(azEp.seasonNumber) && azEp.seasonNumber > 0 ? azEp.seasonNumber : 1,
+          embed_episode: Number.isInteger(azEp.episodeNumber) && azEp.episodeNumber > 0 ? azEp.episodeNumber : epNum,
+          airdate: azEp.airDate || null,
+          runtime: azEp.runtime || normalized.runtime,
+          rating: azEp.rating ? Number(azEp.rating) : null,
+          still: azEp.image || metaEp.thumbnail || normalized.banner || normalized.poster,
+          summary: stripHtml(azEp.overview || azEp.summary || ''),
         };
       });
 
@@ -757,7 +1098,7 @@ async function startServer() {
         photo: edge.node?.image?.medium || null,
       }));
 
-      const payload = setCached(`anime:detail:${anilistId}`, {
+      const payload = setCached(`anime:detail:v2:${anilistId}`, {
         ...normalized,
         seasons: [{ id: 1, number: 1, name: 'Season 1', episodeOrder: episodes.length }],
         episodes,
@@ -773,22 +1114,26 @@ async function startServer() {
     const q = String(req.query.q || '').trim();
     if (!q) return res.json({ query: '', results: [] });
 
-    const cached = getCached<any[]>(`search:${q.toLowerCase()}`);
+    const cached = getCached<any[]>(`search:v2:${q.toLowerCase()}`);
     if (cached) {
       return res.json({ query: q, results: cached });
     }
 
-    const [tvmazeRes, animeRes, movieboxRes] = await Promise.allSettled([
+    const [tvmazeRes, animeRes, cmMovieRes, movieboxRes] = await Promise.allSettled([
       fetch(`${TVMAZE_BASE}/search/shows?q=${encodeURIComponent(q)}`).then((r) => (r.ok ? r.json() : [])),
       searchAniListData(q),
-      searchMoviebox(DEFAULT_MOVIEBOX_URL, q),
+      searchCinemetaCatalog('movie', q),
+      checkMovieboxHealthy(DEFAULT_MOVIEBOX_URL).then((ok) =>
+        ok ? searchMoviebox(DEFAULT_MOVIEBOX_URL, q) : []
+      ),
     ]);
 
     const tvmazeList: any[] =
       tvmazeRes.status === 'fulfilled' && Array.isArray(tvmazeRes.value)
-        ? tvmazeRes.value.slice(0, 10).map((entry: any) => normalizeShow(entry.show)).filter((x: any) => x)
+        ? tvmazeRes.value.slice(0, 12).map((entry: any) => normalizeShow(entry.show)).filter((x: any) => x)
         : [];
     const animeList: any[] = animeRes.status === 'fulfilled' ? animeRes.value : [];
+    const cmMovieList: any[] = cmMovieRes.status === 'fulfilled' ? cmMovieRes.value : [];
     const mbList: any[] = movieboxRes.status === 'fulfilled' ? movieboxRes.value : [];
 
     const byTitle = new Map<string, any>();
@@ -796,7 +1141,7 @@ async function startServer() {
       byTitle.set(s.title.toLowerCase(), s);
     }
 
-    const movies: any[] = [];
+    const movies: any[] = [...cmMovieList];
     const extraSeries: any[] = [];
 
     for (const mb of mbList) {
@@ -812,13 +1157,13 @@ async function startServer() {
     }
 
     const combined = [
-      ...movies.slice(0, 8),
+      ...tvmazeList.slice(0, 8),
       ...animeList.slice(0, 8),
-      ...tvmazeList,
-      ...movies.slice(8),
+      ...movies.slice(0, 10),
+      ...tvmazeList.slice(8),
       ...extraSeries,
-    ].slice(0, 32);
-    setCached(`search:${q.toLowerCase()}`, combined);
+    ].slice(0, 36);
+    setCached(`search:v2:${q.toLowerCase()}`, combined);
     res.json({ query: q, results: combined });
   });
 
@@ -828,7 +1173,7 @@ async function startServer() {
       return res.status(400).json({ error: 'Invalid show ID' });
     }
 
-    const cached = getCached<Record<string, unknown>>(`show:${showId}`);
+    const cached = getCached<Record<string, unknown>>(`show:v2:${showId}`);
     if (cached) return res.json(cached);
 
     try {
@@ -839,6 +1184,13 @@ async function startServer() {
       const raw = await resp.json();
       const normalized = normalizeShow(raw);
       const embedded = raw._embedded || {};
+
+      const ids = await resolveExternalIds({
+        mediaType: 'series',
+        tvmazeId: showId,
+        imdbId: normalized.imdb_id,
+        title: normalized.title,
+      });
 
       const seasons = (embedded.seasons || []).map((s: any) => ({
         id: s.id,
@@ -860,7 +1212,15 @@ async function startServer() {
         photo: c.person?.image?.medium || null,
       }));
 
-      const payload = setCached(`show:${showId}`, { ...normalized, seasons, episodes, cast });
+      const payload = setCached(`show:v2:${showId}`, {
+        ...normalized,
+        tmdb_id: ids.tmdb_id,
+        imdb_id: ids.imdb_id || normalized.imdb_id,
+        trailer_key: ids.trailer_key,
+        seasons,
+        episodes,
+        cast,
+      });
       res.json(payload);
     } catch (err) {
       res.status(502).json({ error: err instanceof Error ? err.message : 'Show details error' });
@@ -869,9 +1229,14 @@ async function startServer() {
 
   app.get('/api/resolve', async (req: Request, res: Response) => {
     const title = String(req.query.title || '').trim();
-    const mediaType = String(req.query.media_type || 'series');
+    const rawMediaType = String(req.query.media_type || 'series');
+    const mediaType: 'movie' | 'series' | 'anime' =
+      rawMediaType === 'movie' ? 'movie' : rawMediaType === 'anime' ? 'anime' : 'series';
     const year = req.query.year ? String(req.query.year) : null;
     const subjectIdParam = req.query.subject_id ? String(req.query.subject_id) : null;
+    const tvmazeId = req.query.tvmaze_id ? Number(req.query.tvmaze_id) : null;
+    const imdbId = req.query.imdb_id ? String(req.query.imdb_id) : null;
+    const tmdbIdParam = req.query.tmdb_id ? String(req.query.tmdb_id) : null;
     const season = req.query.season ? Number(req.query.season) : null;
     const episode = req.query.episode ? Number(req.query.episode) : null;
 
@@ -879,7 +1244,19 @@ async function startServer() {
       return res.status(400).json({ error: 'Title is required' });
     }
 
-    const healthy = await checkMovieboxHealthy(DEFAULT_MOVIEBOX_URL);
+    const [ids, healthy] = await Promise.all([
+      resolveExternalIds({
+        mediaType,
+        tvmazeId,
+        imdbId,
+        tmdbId: tmdbIdParam,
+        title,
+        season,
+        episode,
+      }),
+      checkMovieboxHealthy(DEFAULT_MOVIEBOX_URL),
+    ]);
+
     if (!healthy) {
       return res.json({
         ready: false,
@@ -887,6 +1264,11 @@ async function startServer() {
         reason: 'moviebox_offline',
         moviebox_url: DEFAULT_MOVIEBOX_URL,
         subject_id: subjectIdParam,
+        tmdb_id: ids.tmdb_id,
+        imdb_id: ids.imdb_id,
+        trailer_key: ids.trailer_key,
+        embed_season: ids.embed_season,
+        embed_episode: ids.embed_episode,
         streams: [],
         captions: [],
       });
@@ -902,6 +1284,11 @@ async function startServer() {
           reason: 'not_found_on_moviebox',
           moviebox_url: DEFAULT_MOVIEBOX_URL,
           subject_id: null,
+          tmdb_id: ids.tmdb_id,
+          imdb_id: ids.imdb_id,
+          trailer_key: ids.trailer_key,
+          embed_season: ids.embed_season,
+          embed_episode: ids.embed_episode,
           streams: [],
           captions: [],
         });
@@ -929,6 +1316,11 @@ async function startServer() {
         reason: 'not_found_on_moviebox',
         moviebox_url: DEFAULT_MOVIEBOX_URL,
         subject_id: null,
+        tmdb_id: ids.tmdb_id,
+        imdb_id: ids.imdb_id,
+        trailer_key: ids.trailer_key,
+        embed_season: ids.embed_season,
+        embed_episode: ids.embed_episode,
         streams: [],
         captions: [],
       });
@@ -1003,6 +1395,11 @@ async function startServer() {
       reason: streams.length > 0 ? 'ok' : 'no_streams_returned',
       moviebox_url: DEFAULT_MOVIEBOX_URL,
       subject_id: resolvedSubjectId,
+      tmdb_id: ids.tmdb_id,
+      imdb_id: ids.imdb_id,
+      trailer_key: ids.trailer_key,
+      embed_season: ids.embed_season,
+      embed_episode: ids.embed_episode,
       streams,
       captions,
     });

@@ -4,6 +4,9 @@ export interface MediaItem {
   id: string;
   tvmaze_id: number | null;
   anilist_id?: number | null;
+  tmdb_id?: string | null;
+  imdb_id?: string | null;
+  trailer_key?: string | null;
   subject_id: string | null;
   title: string;
   romaji_title?: string;
@@ -20,7 +23,7 @@ export interface MediaItem {
   poster_medium?: string | null;
   banner?: string | null;
   summary: string;
-  source: 'tvmaze' | 'moviebox' | 'anilist';
+  source: 'tvmaze' | 'moviebox' | 'anilist' | 'cinemeta';
 }
 
 export interface Season {
@@ -38,6 +41,8 @@ export interface Episode {
   name: string;
   season: number;
   number: number;
+  embed_season?: number;
+  embed_episode?: number;
   airdate: string | null;
   runtime: number | null;
   rating: number | null;
@@ -79,6 +84,11 @@ export interface ResolveResponse {
   reason: string;
   moviebox_url?: string;
   subject_id?: string | null;
+  tmdb_id?: string | null;
+  imdb_id?: string | null;
+  trailer_key?: string | null;
+  embed_season?: number | null;
+  embed_episode?: number | null;
   streams: ResolvedStream[];
   captions: ResolvedCaption[];
 }

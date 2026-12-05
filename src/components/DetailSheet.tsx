@@ -6,12 +6,16 @@ import {
   ChevronDown,
   Eye,
   EyeOff,
+  Film,
   Loader2,
   Play,
   RotateCcw,
+  Server,
+  ShieldCheck,
   SlidersHorizontal,
 } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
+import { STREAMING_SOURCES, getPreferredSourceId } from '../data/streamingSources';
 import { useLanguage } from '../i18n/useLanguage';
 import type {
   Episode,
@@ -31,6 +35,7 @@ import {
 } from '../utils/playbackProgress';
 import { isInWatchlist, toggleWatchlistItem } from '../utils/watchlist';
 import { MediaCard } from './MediaCard';
+import type { PlayerEngineMode } from './VideoPlayerModal';
 
 export interface PlaybackStartPayload {
   playbackKey: string;
@@ -38,6 +43,13 @@ export interface PlaybackStartPayload {
   item: MediaItem;
   season?: number;
   episode?: number;
+  embedSeason?: number | null;
+  embedEpisode?: number | null;
+  tmdbId?: string | null;
+  imdbId?: string | null;
+  trailerKey?: string | null;
+  initialMode?: PlayerEngineMode;
+  initialSourceId?: string;
   title: string;
   subtitle?: string;
   streams: ResolvedStream[];
@@ -74,6 +86,7 @@ export function DetailSheet({
     Boolean(
       item.tvmaze_id ||
         item.anilist_id ||
+        item.imdb_id ||
         (item.media_type === 'movie' && item.subject_id)
     )
   );
@@ -125,9 +138,11 @@ export function DetailSheet({
         ? `/api/anime/${item.anilist_id}`
         : item.tvmaze_id
           ? `/api/show/${item.tvmaze_id}`
-          : item.media_type === 'movie' && item.subject_id
-            ? `/api/movie/${encodeURIComponent(item.subject_id)}`
-            : null;
+          : item.media_type === 'movie' && item.imdb_id
+            ? `/api/movie/${encodeURIComponent(item.imdb_id)}`
+            : item.media_type === 'movie' && item.subject_id
+              ? `/api/movie/${encodeURIComponent(item.subject_id)}`
+              : null;
 
     if (!endpoint) {
       setDetails(null);
@@ -162,7 +177,7 @@ export function DetailSheet({
       .finally(() => setLoadingDetails(false));
 
     return () => controller.abort();
-  }, [item.id, item.tvmaze_id, item.anilist_id, item.subject_id, item.media_type]);
+  }, [item.id, item.tvmaze_id, item.anilist_id, item.imdb_id, item.subject_id, item.media_type]);
 
   const seasonNumbers = useMemo(() => {
     if (!details) return [];
@@ -211,7 +226,7 @@ export function DetailSheet({
     return scored;
   }, [catalogItems, item.id, item.genres, item.media_type]);
 
-  // Background stream resolution
+  // Background stream + TMDB/IMDb/Trailer resolution
   useEffect(() => {
     if (isEpisodic && (item.tvmaze_id || item.anilist_id) && !selectedEpisode) {
       return;
@@ -226,6 +241,7 @@ export function DetailSheet({
         title: item.title,
         episode: String(selectedEpisode?.number ?? 1),
       });
+      if (item.anilist_id) params.set('anilist_id', String(item.anilist_id));
       if (item.romaji_title) params.set('romaji', item.romaji_title);
       url = `/api/anime/resolve?${params.toString()}`;
     } else {
@@ -235,6 +251,9 @@ export function DetailSheet({
       });
       if (item.year) params.set('year', item.year);
       if (item.subject_id) params.set('subject_id', item.subject_id);
+      if (item.tvmaze_id) params.set('tvmaze_id', String(item.tvmaze_id));
+      if (details?.imdb_id || item.imdb_id) params.set('imdb_id', details?.imdb_id || item.imdb_id || '');
+      if (details?.tmdb_id || item.tmdb_id) params.set('tmdb_id', details?.tmdb_id || item.tmdb_id || '');
       if (item.media_type === 'series' && selectedEpisode) {
         params.set('season', String(selectedEpisode.season));
         params.set('episode', String(selectedEpisode.number));
@@ -255,11 +274,18 @@ export function DetailSheet({
       .finally(() => setResolving(false));
 
     return () => controller.abort();
-  }, [item, selectedEpisode, isEpisodic]);
+  }, [item, details?.imdb_id, details?.tmdb_id, selectedEpisode, isEpisodic]);
 
   const display = details ?? item;
   const posterUrl = display.poster || display.poster_medium || POSTER_FALLBACK;
   const bannerUrl = display.banner || display.poster || HERO_FALLBACK;
+
+  const resolvedTmdbId = resolveData?.tmdb_id || details?.tmdb_id || item.tmdb_id || null;
+  const resolvedImdbId = resolveData?.imdb_id || details?.imdb_id || item.imdb_id || null;
+  const resolvedTrailerKey =
+    resolveData?.trailer_key || details?.trailer_key || item.trailer_key || null;
+  const hasDirectStreams = Boolean(resolveData?.ready && resolveData.streams.length > 0);
+  const canStreamCloud = Boolean(resolvedTmdbId && /^\d+$/.test(resolvedTmdbId));
 
   const typeLabel = (type: MediaItem['media_type']) =>
     type === 'movie' ? t('movie') : type === 'anime' ? t('animeLabel') : t('seriesLabel');
@@ -276,9 +302,11 @@ export function DetailSheet({
     });
   };
 
-  const handlePlayResolved = (restart = false) => {
-    if (!resolveData?.ready || resolveData.streams.length === 0) return;
-    if (restart) {
+  const launchPlayer = (
+    mode: PlayerEngineMode,
+    options?: { restart?: boolean; sourceId?: string }
+  ) => {
+    if (options?.restart) {
       clearPlaybackProgress(currentPlaybackKey);
     }
     const epLabel = selectedEpisode
@@ -290,13 +318,26 @@ export function DetailSheet({
     onPlay({
       playbackKey: currentPlaybackKey,
       itemId: item.id,
-      item: display,
+      item: {
+        ...display,
+        tmdb_id: resolvedTmdbId,
+        imdb_id: resolvedImdbId,
+        trailer_key: resolvedTrailerKey,
+      },
       season: selectedEpisode?.season,
       episode: selectedEpisode?.number,
+      embedSeason: selectedEpisode?.embed_season ?? resolveData?.embed_season ?? selectedEpisode?.season,
+      embedEpisode:
+        selectedEpisode?.embed_episode ?? resolveData?.embed_episode ?? selectedEpisode?.number,
+      tmdbId: resolvedTmdbId,
+      imdbId: resolvedImdbId,
+      trailerKey: resolvedTrailerKey,
+      initialMode: mode,
+      initialSourceId: options?.sourceId ?? getPreferredSourceId(),
       title: display.title,
       subtitle: epLabel,
-      streams: resolveData.streams,
-      captions: resolveData.captions,
+      streams: resolveData?.streams ?? [],
+      captions: resolveData?.captions ?? [],
       poster: posterUrl,
       still: selectedEpisode?.still || bannerUrl,
       episodes: details?.episodes ?? [],
@@ -334,6 +375,10 @@ export function DetailSheet({
       item: display,
       season: selectedEpisode?.season,
       episode: selectedEpisode?.number,
+      tmdbId: resolvedTmdbId,
+      imdbId: resolvedImdbId,
+      trailerKey: resolvedTrailerKey,
+      initialMode: 'direct',
       title: display.title,
       subtitle: selectedEpisode ? `${t('episode')} ${selectedEpisode.number}` : undefined,
       streams: [stream],
@@ -419,179 +464,218 @@ export function DetailSheet({
             />
           </div>
 
-            {/* Metadata & Actions */}
-            <div className="flex-1 min-w-0 md:pt-10 w-full">
-              <h1 className="font-display text-2xl sm:text-4xl font-semibold tracking-tight text-white [text-wrap:balance]">
-                {display.title}
-              </h1>
+          {/* Metadata & Actions */}
+          <div className="flex-1 min-w-0 md:pt-10 w-full">
+            <h1 className="font-display text-2xl sm:text-4xl font-semibold tracking-tight text-white [text-wrap:balance]">
+              {display.title}
+            </h1>
 
-              {/* Unboxed typographic metadata */}
-              <div className="mt-2 flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs sm:text-sm text-zinc-300 tabular-nums">
-                <span>{typeLabel(display.media_type)}</span>
-                {display.year && (
-                  <>
-                    <span aria-hidden="true">·</span>
-                    <span>{display.year}</span>
-                  </>
-                )}
-                {display.rating !== null && (
-                  <>
-                    <span aria-hidden="true">·</span>
-                    <span className="text-amber-300">{display.rating.toFixed(1)} ★</span>
-                  </>
-                )}
-                {display.runtime && (
-                  <>
-                    <span aria-hidden="true">·</span>
-                    <span>
-                      {display.runtime} {t('minuteShort')}
-                    </span>
-                  </>
-                )}
-                {display.network && (
-                  <>
-                    <span aria-hidden="true">·</span>
-                    <span>{display.network}</span>
-                  </>
-                )}
-                {display.genres.length > 0 && (
-                  <>
-                    <span aria-hidden="true">·</span>
-                    <span className="text-zinc-400">{display.genres.slice(0, 3).join(' / ')}</span>
-                  </>
-                )}
-              </div>
-
-              {display.summary && (
-                <p className="mt-3.5 max-w-2xl text-xs sm:text-[15px] leading-relaxed text-zinc-300">
-                  {display.summary}
-                </p>
+            {/* Unboxed typographic metadata */}
+            <div className="mt-2 flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs sm:text-sm text-zinc-300 tabular-nums">
+              <span>{typeLabel(display.media_type)}</span>
+              {display.year && (
+                <>
+                  <span aria-hidden="true">·</span>
+                  <span>{display.year}</span>
+                </>
               )}
+              {display.rating !== null && (
+                <>
+                  <span aria-hidden="true">·</span>
+                  <span className="text-amber-300">{display.rating.toFixed(1)} ★</span>
+                </>
+              )}
+              {display.runtime && (
+                <>
+                  <span aria-hidden="true">·</span>
+                  <span>
+                    {display.runtime} {t('minuteShort')}
+                  </span>
+                </>
+              )}
+              {display.network && (
+                <>
+                  <span aria-hidden="true">·</span>
+                  <span>{display.network}</span>
+                </>
+              )}
+              {display.genres.length > 0 && (
+                <>
+                  <span aria-hidden="true">·</span>
+                  <span className="text-zinc-400">{display.genres.slice(0, 3).join(' / ')}</span>
+                </>
+              )}
+              {resolvedTmdbId && (
+                <>
+                  <span aria-hidden="true">·</span>
+                  <span className="font-mono text-[11px] text-zinc-400">TMDB #{resolvedTmdbId}</span>
+                </>
+              )}
+            </div>
 
-              {/* Playback CTA & Watchlist */}
-              <div className="mt-5 flex flex-wrap items-center gap-2.5 sm:gap-3">
-                {resolving ? (
-                  <div className="inline-flex min-h-[44px] items-center gap-2.5 rounded-xl bg-white/[0.08] border border-white/10 px-4 py-2.5 text-xs sm:text-sm text-zinc-200">
-                    <Loader2 className="h-4 w-4 animate-spin text-amber-400 shrink-0" />
-                    <span>
-                      {lang === 'ar'
-                        ? item.media_type === 'anime'
-                          ? 'جارٍ استخراج أفضل بث للأنمي عبر anicli-api...'
-                          : 'جارٍ تجهيز رابط الفيديو والترجمات...'
-                        : 'Resolving best stream & captions...'}
-                    </span>
-                  </div>
-                ) : resolveData?.ready ? (
-                  <>
+            {display.summary && (
+              <p className="mt-3.5 max-w-2xl text-xs sm:text-[15px] leading-relaxed text-zinc-300">
+                {display.summary}
+              </p>
+            )}
+
+            {/* Playback CTA Row */}
+            <div className="mt-5 flex flex-wrap items-center gap-2.5 sm:gap-3">
+              {resolving && !canStreamCloud ? (
+                <div className="inline-flex min-h-[44px] items-center gap-2.5 rounded-xl bg-white/[0.08] border border-white/10 px-4 py-2.5 text-xs sm:text-sm text-zinc-200">
+                  <Loader2 className="h-4 w-4 animate-spin text-amber-400 shrink-0" />
+                  <span>
+                    {lang === 'ar'
+                      ? 'جارٍ ربط المصادر وتجهيز روابط المشاهدة...'
+                      : 'Resolving direct streams & 32 cloud nodes...'}
+                  </span>
+                </div>
+              ) : (
+                <>
+                  {hasDirectStreams && (
                     <button
                       type="button"
-                      onClick={() => handlePlayResolved(false)}
+                      onClick={() => launchPlayer('direct', { restart: false })}
                       className="inline-flex min-h-[46px] items-center gap-2 rounded-xl bg-white px-5 py-2.5 text-xs sm:text-sm font-semibold text-black hover:bg-zinc-200 transition-colors cursor-pointer shadow-lg shadow-white/10"
                     >
                       <Play strokeWidth={1.65} className="h-4 w-4 fill-current" />
                       <span>
                         {savedProgress
                           ? `${t('resumeAt')} · ${formatPlaybackTime(savedProgress.time)}`
-                          : t('play')}
+                          : t('watchDirect')}
                       </span>
                     </button>
-
-                    {savedProgress && (
-                      <button
-                        type="button"
-                        onClick={() => handlePlayResolved(true)}
-                        className="glass-surface inline-flex min-h-[44px] items-center gap-1.5 rounded-xl px-4 py-2 text-xs sm:text-sm font-medium text-zinc-200 hover:bg-white/10 transition-colors cursor-pointer"
-                      >
-                        <RotateCcw strokeWidth={1.65} className="h-3.5 w-3.5" />
-                        <span>{t('fromStart')}</span>
-                      </button>
-                    )}
-                  </>
-                ) : (
-                  <div className="w-full rounded-2xl bg-white/[0.04] border border-white/[0.08] p-3.5 sm:p-4">
-                    <div className="flex flex-wrap items-center justify-between gap-2.5">
-                      <p className="text-xs sm:text-sm text-zinc-300 leading-relaxed">
-                        {lang === 'ar'
-                          ? item.media_type === 'anime'
-                            ? resolveData?.bridge_connected === false
-                              ? 'بيانات الأنمي من AniList، ويعمل محرك anicli-api عند تشغيل الخادم على المنفذ 8000.'
-                              : 'لم يتوفر مصدر بث مباشر لهذه الحلقة عبر anicli-api.'
-                            : resolveData?.bridge_connected === false
-                              ? 'بيانات العمل من TVmaze، ولكن خدمة Moviebox-API غير متصلة حالياً.'
-                              : 'لم يتم العثور على رابط بث مطابق في Moviebox-API.'
-                          : 'No direct stream resolved for this selection. You can attach a custom stream URL below.'}
-                      </p>
-                      <button
-                        type="button"
-                        onClick={() => setShowCustomStream((v) => !v)}
-                        className="inline-flex min-h-[40px] items-center gap-1.5 text-xs font-medium text-amber-300 hover:text-amber-200 transition-colors cursor-pointer shrink-0"
-                      >
-                        <SlidersHorizontal className="h-3.5 w-3.5" />
-                        <span>{lang === 'ar' ? 'رابط بث مخصص' : 'Custom Stream URL'}</span>
-                        <ChevronDown
-                          className={`h-3.5 w-3.5 transition-transform ${
-                            showCustomStream ? 'rotate-180' : ''
-                          }`}
-                        />
-                      </button>
-                    </div>
-
-                    {showCustomStream && (
-                      <form onSubmit={handlePlayCustom} className="mt-3.5 grid gap-2.5 sm:grid-cols-2">
-                        <input
-                          type="url"
-                          required
-                          dir="ltr"
-                          value={customStreamUrl}
-                          onChange={(e) => setCustomStreamUrl(e.target.value)}
-                          placeholder="https://.../video.m3u8 or .mp4"
-                          className="min-h-[44px] rounded-xl bg-black/50 border border-white/10 px-3.5 py-2 text-xs text-white placeholder:text-zinc-500 focus:border-amber-400/50 focus:outline-none"
-                        />
-                        <input
-                          type="url"
-                          dir="ltr"
-                          value={customSubtitleUrl}
-                          onChange={(e) => setCustomSubtitleUrl(e.target.value)}
-                          placeholder={lang === 'ar' ? 'اختياري: رابط ترجمة .srt / .vtt' : 'Optional .srt / .vtt URL'}
-                          className="min-h-[44px] rounded-xl bg-black/50 border border-white/10 px-3.5 py-2 text-xs text-white placeholder:text-zinc-500 focus:border-amber-400/50 focus:outline-none"
-                        />
-                        <div className="sm:col-span-2 flex justify-end">
-                          <button
-                            type="submit"
-                            className="inline-flex min-h-[42px] items-center gap-2 rounded-xl bg-white px-5 py-2 text-xs font-semibold text-black hover:bg-zinc-200 transition-colors cursor-pointer"
-                          >
-                            <Play className="h-3.5 w-3.5 fill-current" />
-                            <span>
-                              {savedProgress
-                                ? `${t('resumeAt')} · ${formatPlaybackTime(savedProgress.time)}`
-                                : t('play')}
-                            </span>
-                          </button>
-                        </div>
-                      </form>
-                    )}
-                  </div>
-                )}
-
-                <button
-                  type="button"
-                  onClick={() => toggleWatchlistItem(display)}
-                  className={`glass-surface inline-flex min-h-[44px] items-center gap-2 rounded-xl px-4 py-2 text-xs sm:text-sm font-medium transition-colors cursor-pointer ${
-                    bookmarked
-                      ? 'text-amber-300 border-amber-400/40'
-                      : 'text-zinc-200 hover:bg-white/10'
-                  }`}
-                >
-                  {bookmarked ? (
-                    <Check strokeWidth={1.75} className="h-4 w-4 shrink-0" />
-                  ) : (
-                    <Bookmark strokeWidth={1.65} className="h-4 w-4 shrink-0" />
                   )}
-                  <span>{bookmarked ? t('inWatchlist') : t('addToWatchlist')}</span>
-                </button>
-              </div>
+
+                  {canStreamCloud && (
+                    <button
+                      type="button"
+                      onClick={() => launchPlayer('cloud')}
+                      className={`inline-flex min-h-[46px] items-center gap-2 rounded-xl px-5 py-2.5 text-xs sm:text-sm font-semibold transition-colors cursor-pointer ${
+                        hasDirectStreams
+                          ? 'glass-surface text-white hover:bg-white/15'
+                          : 'bg-white text-black hover:bg-zinc-200 shadow-lg shadow-white/10'
+                      }`}
+                    >
+                      <Server strokeWidth={1.65} className="h-4 w-4 shrink-0" />
+                      <span>{t('watchCloud')}</span>
+                    </button>
+                  )}
+
+                  {hasDirectStreams && savedProgress && (
+                    <button
+                      type="button"
+                      onClick={() => launchPlayer('direct', { restart: true })}
+                      className="glass-surface inline-flex min-h-[44px] items-center gap-1.5 rounded-xl px-4 py-2 text-xs sm:text-sm font-medium text-zinc-200 hover:bg-white/10 transition-colors cursor-pointer"
+                    >
+                      <RotateCcw strokeWidth={1.65} className="h-3.5 w-3.5" />
+                      <span>{t('fromStart')}</span>
+                    </button>
+                  )}
+
+                  {resolvedTrailerKey && (
+                    <button
+                      type="button"
+                      onClick={() => launchPlayer('trailer')}
+                      className="glass-surface inline-flex min-h-[44px] items-center gap-2 rounded-xl px-4 py-2 text-xs sm:text-sm font-medium text-zinc-200 hover:bg-white/10 transition-colors cursor-pointer"
+                    >
+                      <Film strokeWidth={1.65} className="h-4 w-4 text-amber-300 shrink-0" />
+                      <span>{t('watchTrailer')}</span>
+                    </button>
+                  )}
+                </>
+              )}
+
+              <button
+                type="button"
+                onClick={() => toggleWatchlistItem(display)}
+                className={`glass-surface inline-flex min-h-[44px] items-center gap-2 rounded-xl px-4 py-2 text-xs sm:text-sm font-medium transition-colors cursor-pointer ${
+                  bookmarked
+                    ? 'text-amber-300 border-amber-400/40'
+                    : 'text-zinc-200 hover:bg-white/10'
+                }`}
+              >
+                {bookmarked ? (
+                  <Check strokeWidth={1.75} className="h-4 w-4 shrink-0" />
+                ) : (
+                  <Bookmark strokeWidth={1.65} className="h-4 w-4 shrink-0" />
+                )}
+                <span>{bookmarked ? t('inWatchlist') : t('addToWatchlist')}</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setShowCustomStream((v) => !v)}
+                className="inline-flex min-h-[40px] items-center gap-1.5 px-2.5 text-xs font-medium text-zinc-400 hover:text-amber-300 transition-colors cursor-pointer shrink-0"
+              >
+                <SlidersHorizontal className="h-3.5 w-3.5" />
+                <span>{lang === 'ar' ? 'رابط فيديو مخصص' : 'Custom Stream URL'}</span>
+                <ChevronDown
+                  className={`h-3.5 w-3.5 transition-transform ${
+                    showCustomStream ? 'rotate-180' : ''
+                  }`}
+                />
+              </button>
             </div>
+
+            {/* Quick Server Launcher Strip (when TMDB ID is mapped via TVmaze/AniZip/Cinemeta) */}
+            {canStreamCloud && (
+              <div className="mt-4 flex flex-wrap items-center gap-1.5 text-xs">
+                <span className="inline-flex items-center gap-1 text-emerald-300 me-1">
+                  <ShieldCheck className="h-3.5 w-3.5" />
+                  <span>{lang === 'ar' ? 'تشغيل سريع محمي:' : 'Quick Shielded Nodes:'}</span>
+                </span>
+                {STREAMING_SOURCES.slice(0, 7).map((src) => (
+                  <button
+                    key={`q-${src.id}`}
+                    type="button"
+                    onClick={() => launchPlayer('cloud', { sourceId: src.id })}
+                    className="rounded-lg bg-white/[0.05] border border-white/[0.08] px-2.5 py-1 text-[11px] font-medium text-zinc-200 hover:bg-white/[0.14] hover:text-white transition-colors cursor-pointer"
+                  >
+                    {src.shortName}
+                    {src.tag === 'Ad-Free' && (
+                      <span className="ms-1 text-emerald-300">· Ad-Free</span>
+                    )}
+                  </button>
+                ))}
+              </div>
+            )}
+
+            {showCustomStream && (
+              <form
+                onSubmit={handlePlayCustom}
+                className="mt-4 max-w-2xl rounded-2xl bg-white/[0.04] border border-white/[0.08] p-3.5 grid gap-2.5 sm:grid-cols-2"
+              >
+                <input
+                  type="url"
+                  required
+                  dir="ltr"
+                  value={customStreamUrl}
+                  onChange={(e) => setCustomStreamUrl(e.target.value)}
+                  placeholder="https://.../video.m3u8 or .mp4"
+                  className="min-h-[44px] rounded-xl bg-black/50 border border-white/10 px-3.5 py-2 text-xs text-white placeholder:text-zinc-500 focus:border-amber-400/50 focus:outline-none"
+                />
+                <input
+                  type="url"
+                  dir="ltr"
+                  value={customSubtitleUrl}
+                  onChange={(e) => setCustomSubtitleUrl(e.target.value)}
+                  placeholder={lang === 'ar' ? 'اختياري: رابط ترجمة .srt / .vtt' : 'Optional .srt / .vtt URL'}
+                  className="min-h-[44px] rounded-xl bg-black/50 border border-white/10 px-3.5 py-2 text-xs text-white placeholder:text-zinc-500 focus:border-amber-400/50 focus:outline-none"
+                />
+                <div className="sm:col-span-2 flex justify-end">
+                  <button
+                    type="submit"
+                    className="inline-flex min-h-[42px] items-center gap-2 rounded-xl bg-white px-5 py-2 text-xs font-semibold text-black hover:bg-zinc-200 transition-colors cursor-pointer"
+                  >
+                    <Play className="h-3.5 w-3.5 fill-current" />
+                    <span>{t('play')}</span>
+                  </button>
+                </div>
+              </form>
+            )}
           </div>
+        </div>
 
           {/* Segmented Navigation Tabs */}
           {availableTabs.length > 0 && (

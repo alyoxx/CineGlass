@@ -2,7 +2,7 @@ import { Search } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { useLanguage } from '../i18n/useLanguage';
 
-export type NavSection = 'discover' | 'series' | 'anime' | 'movies' | 'watchlist';
+export type NavSection = 'discover' | 'series' | 'anime' | 'movies' | 'hub' | 'watchlist';
 
 interface TopGlassBarProps {
   activeSection: NavSection;
@@ -30,6 +30,7 @@ export function TopGlassBar({
     { id: 'series', label: t('series') },
     { id: 'anime', label: t('anime') },
     { id: 'movies', label: t('movies') },
+    { id: 'hub', label: t('hub') },
     { id: 'watchlist', label: t('watchlist') },
   ];
 

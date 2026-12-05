@@ -10,6 +10,7 @@ import { MobileBottomNav } from './components/MobileBottomNav';
 import { MobileInstallToast } from './components/MobileInstallToast';
 import { OfflineIndicator } from './components/OfflineIndicator';
 import { SpotlightSearchModal } from './components/SpotlightSearchModal';
+import { StreamingHubSection } from './components/StreamingHubSection';
 import { TopGlassBar, type NavSection } from './components/TopGlassBar';
 import { TopTenShelf } from './components/TopTenShelf';
 import { TunnelModal } from './components/TunnelModal';
@@ -123,7 +124,7 @@ export default function App() {
   }, [lang]);
 
   useEffect(() => {
-    if (activeSection !== 'anime' || animeCatalog) return;
+    if ((activeSection !== 'anime' && activeSection !== 'hub') || animeCatalog) return;
     let active = true;
     setLoadingAnime(true);
     fetch('/api/anime/catalog')
@@ -153,7 +154,7 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    if (activeSection !== 'movies' || !catalog?.bridge_connected || popularMovies.length > 0) return;
+    if ((activeSection !== 'movies' && activeSection !== 'hub') || popularMovies.length > 0) return;
     let active = true;
     fetch('/api/movies/popular')
       .then((res) => (res.ok ? res.json() : null))
@@ -164,7 +165,7 @@ export default function App() {
     return () => {
       active = false;
     };
-  }, [activeSection, catalog?.bridge_connected, popularMovies.length]);
+  }, [activeSection, popularMovies.length]);
 
   const availableGenres = useMemo(() => {
     if (!catalog?.trending) return ['ALL'];
@@ -262,6 +263,7 @@ export default function App() {
           title: targetItem.title,
           episode: String(nextEp.number),
         });
+        if (targetItem.anilist_id) params.set('anilist_id', String(targetItem.anilist_id));
         if (targetItem.romaji_title) params.set('romaji', targetItem.romaji_title);
         url = `/api/anime/resolve?${params.toString()}`;
       } else {
@@ -273,33 +275,54 @@ export default function App() {
         });
         if (targetItem.year) params.set('year', targetItem.year);
         if (targetItem.subject_id) params.set('subject_id', targetItem.subject_id);
+        if (targetItem.tvmaze_id) params.set('tvmaze_id', String(targetItem.tvmaze_id));
+        if (targetItem.imdb_id) params.set('imdb_id', targetItem.imdb_id);
+        if (activePlayback.tmdbId || targetItem.tmdb_id) {
+          params.set('tmdb_id', activePlayback.tmdbId || targetItem.tmdb_id || '');
+        }
         url = `/api/resolve?${params.toString()}`;
       }
 
+      const nextKey = buildPlaybackKey(targetItem.id, nextEp.season, nextEp.number);
+      const epLabel =
+        targetItem.media_type === 'anime'
+          ? `${t('episode')} ${nextEp.number} — ${nextEp.name}`
+          : `${t('season')} ${nextEp.season} · ${t('episode')} ${nextEp.number} — ${nextEp.name}`;
+
       try {
         const resp = await fetch(url);
-        if (!resp.ok) return;
-        const data: ResolveResponse = await resp.json();
-        if (!data.ready || data.streams.length === 0) return;
-
-        const nextKey = buildPlaybackKey(targetItem.id, nextEp.season, nextEp.number);
-        const epLabel =
-          targetItem.media_type === 'anime'
-            ? `${t('episode')} ${nextEp.number} — ${nextEp.name}`
-            : `${t('season')} ${nextEp.season} · ${t('episode')} ${nextEp.number} — ${nextEp.name}`;
+        const data: ResolveResponse | null = resp.ok ? await resp.json() : null;
+        const resolvedTmdb = data?.tmdb_id || activePlayback.tmdbId || targetItem.tmdb_id || null;
+        const canContinue = Boolean((data?.ready && data.streams.length > 0) || resolvedTmdb);
+        if (!canContinue) return;
 
         setActivePlayback({
           ...activePlayback,
           playbackKey: nextKey,
           season: nextEp.season,
           episode: nextEp.number,
+          embedSeason: nextEp.embed_season ?? data?.embed_season ?? nextEp.season,
+          embedEpisode: nextEp.embed_episode ?? data?.embed_episode ?? nextEp.number,
+          tmdbId: resolvedTmdb,
+          imdbId: data?.imdb_id || activePlayback.imdbId || targetItem.imdb_id || null,
           subtitle: epLabel,
-          streams: data.streams,
-          captions: data.captions,
+          streams: data?.streams ?? [],
+          captions: data?.captions ?? [],
           still: nextEp.still || activePlayback.still,
         });
       } catch {
-        // Keep current playback active
+        if (activePlayback.tmdbId) {
+          setActivePlayback({
+            ...activePlayback,
+            playbackKey: nextKey,
+            season: nextEp.season,
+            episode: nextEp.number,
+            embedSeason: nextEp.embed_season ?? nextEp.season,
+            embedEpisode: nextEp.embed_episode ?? nextEp.number,
+            subtitle: epLabel,
+            still: nextEp.still || activePlayback.still,
+          });
+        }
       }
     },
     [activePlayback, t]
@@ -439,16 +462,23 @@ export default function App() {
               ))
             )}
           </section>
+        ) : activeSection === 'hub' ? (
+          <StreamingHubSection
+            seriesItems={catalog?.trending ?? []}
+            animeItems={animeCatalog?.trending ?? []}
+            movieItems={popularMovies}
+            onSelectMedia={setSelectedMedia}
+          />
         ) : activeSection === 'movies' ? (
           <section className="mx-auto w-full max-w-[1360px] px-4 sm:px-6 pt-20 sm:pt-24">
             <div className="glass-surface rounded-3xl p-5 sm:p-7">
               <h1 className="font-display text-2xl sm:text-3xl font-semibold text-white">
-                {lang === 'ar' ? 'الأفلام عبر Moviebox-API' : 'Movies via Moviebox-API'}
+                {lang === 'ar' ? 'الأفلام عبر 32 مصدراً + Moviebox' : 'Movies via 32 Sources & Moviebox'}
               </h1>
               <p className="mt-2 max-w-2xl text-xs sm:text-sm text-zinc-300 leading-relaxed">
                 {lang === 'ar'
-                  ? 'ابحث عن أي فيلم لجلب البوستر والروابط والترجمات مباشرة.'
-                  : 'Search any movie to resolve artwork, direct streams, and subtitles.'}
+                  ? 'ابحث عن أي فيلم أو تصفّح الأفلام المختارة لتشغيلها مباشرة عبر 32 سيرفر سحابي أو بث Moviebox.'
+                  : 'Browse or search any film to stream across 32 cloud nodes or direct Moviebox streams.'}
               </p>
 
               <form
@@ -469,14 +499,6 @@ export default function App() {
                   {t('searchTrigger')}
                 </button>
               </form>
-
-              {!catalog?.bridge_connected && (
-                <p className="mt-4 text-xs text-zinc-400 leading-relaxed">
-                  {lang === 'ar'
-                    ? 'ملاحظة: خدمة Moviebox-API غير متصلة في هذه الجلسة. عند تشغيل الخادم محلياً ستظهر نتائج الأفلام وروابط البث فوراً.'
-                    : 'Note: Moviebox-API bridge is offline in this preview session. It auto-starts when running locally on port 8000.'}
-                </p>
-              )}
             </div>
 
             {loadingMovies ? (
@@ -631,7 +653,8 @@ export default function App() {
                         setActiveSection(
                           collection.id.startsWith('anime')
                             ? 'anime'
-                            : collection.id.startsWith('moviebox')
+                            : collection.id.startsWith('moviebox') ||
+                                collection.id.startsWith('cinemeta')
                               ? 'movies'
                               : 'series'
                         )
@@ -715,6 +738,13 @@ export default function App() {
           item={activePlayback.item}
           season={activePlayback.season}
           episode={activePlayback.episode}
+          embedSeason={activePlayback.embedSeason}
+          embedEpisode={activePlayback.embedEpisode}
+          tmdbId={activePlayback.tmdbId}
+          imdbId={activePlayback.imdbId}
+          trailerKey={activePlayback.trailerKey}
+          initialMode={activePlayback.initialMode}
+          initialSourceId={activePlayback.initialSourceId}
           title={activePlayback.title}
           subtitle={activePlayback.subtitle}
           streams={activePlayback.streams}

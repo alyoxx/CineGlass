@@ -1,4 +1,4 @@
-import { Bookmark, Compass, Film, Sparkles, Tv } from 'lucide-react';
+import { Bookmark, Compass, Film, Server, Sparkles, Tv } from 'lucide-react';
 import { useLanguage } from '../i18n/useLanguage';
 import type { NavSection } from './TopGlassBar';
 
@@ -15,6 +15,7 @@ export function MobileBottomNav({ activeSection, onSelectSection }: MobileBottom
     { id: 'series', label: t('series'), icon: Tv },
     { id: 'anime', label: t('anime'), icon: Sparkles },
     { id: 'movies', label: t('movies'), icon: Film },
+    { id: 'hub', label: t('hub'), icon: Server },
     { id: 'watchlist', label: t('watchlist'), icon: Bookmark },
   ];
 
@@ -24,7 +25,7 @@ export function MobileBottomNav({ activeSection, onSelectSection }: MobileBottom
       className="pointer-events-none fixed bottom-2.5 inset-x-3 z-30 md:hidden pb-[env(safe-area-inset-bottom)]"
     >
       <div className="pointer-events-auto mx-auto max-w-md rounded-[26px] bg-zinc-950/55 backdrop-blur-2xl border border-white/[0.12] shadow-[0_14px_38px_rgba(0,0,0,0.72)] p-1.5">
-        <div className="grid grid-cols-5 items-center gap-1">
+        <div className="grid grid-cols-6 items-center gap-0.5">
           {tabs.map((tab) => {
             const Icon = tab.icon;
             const active = activeSection === tab.id;
