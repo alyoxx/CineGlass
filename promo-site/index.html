@@ -1,0 +1,1290 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <meta name="theme-color" content="#050507" />
+    <title>CineGlass — Cinema in Frosted Glass</title>
+    <meta
+      name="description"
+      content="Apple-inspired local streaming studio for series, anime, and films with instant Cloudflare Tunnel access."
+    />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=DM+Sans:ital,opsz,wght@0,9..40,400;0,9..40,500;0,9..40,600&family=JetBrains+Mono:wght@400;500&family=Plus+Jakarta+Sans:wght@500;600;700&display=swap"
+      rel="stylesheet"
+    />
+    <style>
+      :root {
+        --bg-canvas: #050507;
+        --bg-elevated: rgba(20, 22, 29, 0.68);
+        --bg-pill: rgba(16, 18, 24, 0.78);
+        --border-hairline: rgba(255, 255, 255, 0.11);
+        --border-strong: rgba(255, 255, 255, 0.22);
+        --text-primary: #f5f5f7;
+        --text-secondary: #a1a1aa;
+        --text-muted: #71717a;
+        --accent: #fbbf24;
+        --status-live: #34d399;
+        --font-display: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, sans-serif;
+        --font-body: 'DM Sans', -apple-system, BlinkMacSystemFont, sans-serif;
+        --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+        --spring-snappy: cubic-bezier(0.34, 1.56, 0.64, 1);
+        --spring-smooth: cubic-bezier(0.22, 1, 0.36, 1);
+      }
+
+      *,
+      *::before,
+      *::after {
+        box-sizing: border-box;
+      }
+
+      html,
+      body {
+        margin: 0;
+        padding: 0;
+        min-height: 100%;
+        background-color: var(--bg-canvas);
+        color: var(--text-primary);
+        font-family: var(--font-body);
+        -webkit-font-smoothing: antialiased;
+        -moz-osx-font-smoothing: grayscale;
+        overflow-x: hidden;
+      }
+
+      /* Subtle obsidian atmospheric ambient light */
+      .ambient-glow {
+        position: fixed;
+        inset: 0;
+        pointer-events: none;
+        z-index: 0;
+        background:
+          radial-gradient(64% 48% at 50% -6%, rgba(251, 191, 36, 0.085), transparent 70%),
+          radial-gradient(50% 42% at 50% 62%, rgba(255, 255, 255, 0.035), transparent 72%);
+      }
+
+      /* 1. Top Floating Dynamic Pill */
+      .pill-dock {
+        position: fixed;
+        top: max(18px, env(safe-area-inset-top));
+        left: 50%;
+        transform: translate3d(-50%, 0, 0);
+        z-index: 40;
+        pointer-events: none;
+      }
+
+      .dynamic-pill {
+        position: relative;
+        pointer-events: auto;
+        display: inline-grid;
+        place-items: center;
+        min-width: 220px;
+        height: 44px;
+        padding: 0 18px;
+        border-radius: 999px;
+      }
+
+      .pill-bg {
+        position: absolute;
+        inset: 0;
+        border-radius: 999px;
+        background: var(--bg-pill);
+        border: 1px solid var(--border-hairline);
+        backdrop-filter: blur(24px) saturate(160%);
+        -webkit-backdrop-filter: blur(24px) saturate(160%);
+        box-shadow:
+          0 16px 40px rgba(0, 0, 0, 0.55),
+          inset 0 1px 0 rgba(255, 255, 255, 0.09);
+        transform: scale3d(1, 1, 1);
+        transition:
+          transform 460ms var(--spring-snappy),
+          border-color 260ms ease,
+          background-color 260ms ease;
+        will-change: transform;
+      }
+
+      .dynamic-pill.is-copied .pill-bg {
+        transform: scale3d(1.18, 1.04, 1);
+        border-color: rgba(52, 211, 153, 0.38);
+      }
+
+      .pill-state {
+        position: relative;
+        grid-area: 1 / 1;
+        z-index: 1;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        gap: 10px;
+        white-space: nowrap;
+        transition:
+          opacity 240ms var(--spring-smooth),
+          transform 380ms var(--spring-snappy);
+        will-change: transform, opacity;
+      }
+
+      .pill-state--default {
+        opacity: 1;
+        transform: translate3d(0, 0, 0) scale(1);
+      }
+
+      .dynamic-pill.is-copied .pill-state--default {
+        opacity: 0;
+        transform: translate3d(0, -6px, 0) scale(0.92);
+        pointer-events: none;
+      }
+
+      .pill-state--copied {
+        opacity: 0;
+        transform: translate3d(0, 6px, 0) scale(0.92);
+        pointer-events: none;
+        color: #d1fae5;
+        font-size: 13px;
+        font-weight: 500;
+      }
+
+      .dynamic-pill.is-copied .pill-state--copied {
+        opacity: 1;
+        transform: translate3d(0, 0, 0) scale(1);
+      }
+
+      .status-dot {
+        width: 8px;
+        height: 8px;
+        border-radius: 999px;
+        background-color: var(--status-live);
+        box-shadow: 0 0 10px rgba(52, 211, 153, 0.65);
+        flex-shrink: 0;
+      }
+
+      .pill-brand {
+        font-family: var(--font-display);
+        font-size: 14px;
+        font-weight: 600;
+        letter-spacing: -0.01em;
+        color: var(--text-primary);
+      }
+
+      .pill-divider {
+        width: 1px;
+        height: 14px;
+        background: rgba(255, 255, 255, 0.14);
+        flex-shrink: 0;
+      }
+
+      .pill-github {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        width: 28px;
+        height: 28px;
+        border-radius: 999px;
+        color: var(--text-secondary);
+        text-decoration: none;
+        transition:
+          color 180ms ease,
+          background-color 180ms ease,
+          transform 260ms var(--spring-snappy);
+      }
+
+      .pill-github:hover {
+        color: #ffffff;
+        background: rgba(255, 255, 255, 0.1);
+        transform: scale(1.06);
+      }
+
+      .pill-github:focus-visible,
+      .copy-btn:focus-visible,
+      .arc-nav-btn:focus-visible,
+      .arc-dot:focus-visible,
+      .lightbox-btn:focus-visible {
+        outline: 2px solid var(--accent);
+        outline-offset: 2px;
+      }
+
+      /* Main Container */
+      .page-shell {
+        position: relative;
+        z-index: 1;
+        min-height: 100vh;
+        display: flex;
+        flex-direction: column;
+        justify-content: space-between;
+        padding: 104px 20px 36px;
+      }
+
+      /* 2. Centered Main Hero & Install Box */
+      .hero {
+        max-width: 780px;
+        margin: 0 auto;
+        text-align: center;
+      }
+
+      .hero-title {
+        margin: 0;
+        font-family: var(--font-display);
+        font-size: clamp(2.35rem, 5vw, 3.85rem);
+        font-weight: 600;
+        letter-spacing: -0.03em;
+        line-height: 1.08;
+        text-wrap: balance;
+        background: linear-gradient(180deg, #ffffff 0%, #c7c7d1 100%);
+        -webkit-background-clip: text;
+        background-clip: text;
+        color: transparent;
+      }
+
+      .hero-subtitle {
+        margin: 16px auto 0;
+        max-width: 62ch;
+        font-size: clamp(0.95rem, 1.45vw, 1.1rem);
+        line-height: 1.55;
+        color: var(--text-secondary);
+        font-weight: 400;
+      }
+
+      .install-wrap {
+        margin: 32px auto 0;
+        max-width: 670px;
+      }
+
+      .install-box {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 12px;
+        padding: 7px 8px 7px 18px;
+        border-radius: 18px;
+        background: var(--bg-elevated);
+        border: 1px solid var(--border-hairline);
+        backdrop-filter: blur(22px) saturate(150%);
+        -webkit-backdrop-filter: blur(22px) saturate(150%);
+        box-shadow:
+          0 24px 48px rgba(0, 0, 0, 0.48),
+          inset 0 1px 0 rgba(255, 255, 255, 0.08);
+        transition:
+          border-color 220ms ease,
+          transform 320ms var(--spring-smooth);
+      }
+
+      .install-box:hover {
+        border-color: var(--border-strong);
+      }
+
+      .install-code {
+        margin: 0;
+        min-width: 0;
+        flex: 1;
+        overflow-x: auto;
+        scrollbar-width: none;
+        text-align: left;
+        font-family: var(--font-mono);
+        font-size: 13px;
+        line-height: 1.4;
+        color: #e4e4e7;
+        white-space: nowrap;
+        user-select: all;
+      }
+
+      .install-code::-webkit-scrollbar {
+        display: none;
+      }
+
+      .install-prompt {
+        color: var(--accent);
+        margin-right: 8px;
+        user-select: none;
+      }
+
+      .copy-btn {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        gap: 7px;
+        min-height: 40px;
+        padding: 0 16px;
+        border: 0;
+        border-radius: 12px;
+        background: #ffffff;
+        color: #09090b;
+        font-family: var(--font-body);
+        font-size: 13px;
+        font-weight: 600;
+        white-space: nowrap;
+        flex-shrink: 0;
+        cursor: pointer;
+        transition:
+          background-color 180ms ease,
+          transform 280ms var(--spring-snappy);
+      }
+
+      .copy-btn:hover {
+        background: #e4e4e7;
+      }
+
+      .copy-btn:active {
+        transform: scale(0.95);
+      }
+
+      .copy-btn.is-done {
+        background: var(--status-live);
+        color: #052e16;
+      }
+
+      /* 3. Interactive Semi-Circular Arc Carousel */
+      .showcase-section {
+        width: 100%;
+        max-width: 1200px;
+        margin: 44px auto 0;
+      }
+
+      .arc-stage {
+        position: relative;
+        width: 100%;
+        height: 410px;
+        touch-action: pan-y;
+        user-select: none;
+        overflow: visible;
+      }
+
+      .arc-track {
+        position: relative;
+        width: 100%;
+        height: 100%;
+      }
+
+      .arc-card {
+        position: absolute;
+        top: 16px;
+        left: 50%;
+        width: min(620px, 84vw);
+        aspect-ratio: 16 / 9;
+        padding: 0;
+        border: 1px solid var(--border-hairline);
+        border-radius: 22px;
+        overflow: hidden;
+        background: #0d0e13;
+        box-shadow:
+          0 30px 64px rgba(0, 0, 0, 0.72),
+          inset 0 1px 0 rgba(255, 255, 255, 0.14);
+        cursor: pointer;
+        transform-origin: center center;
+        transition:
+          transform 560ms var(--spring-smooth),
+          opacity 420ms ease,
+          border-color 240ms ease;
+        will-change: transform, opacity;
+      }
+
+      .arc-card.is-dragging {
+        transition: none;
+      }
+
+      .arc-card.is-active {
+        border-color: rgba(255, 255, 255, 0.28);
+      }
+
+      .arc-card img {
+        display: block;
+        width: 100%;
+        height: 100%;
+        object-fit: cover;
+        pointer-events: none;
+        transition: transform 420ms var(--spring-smooth);
+      }
+
+      .arc-card.is-active:hover img {
+        transform: scale(1.025);
+      }
+
+      .arc-card-fallback {
+        position: absolute;
+        inset: 0;
+        display: none;
+        align-items: center;
+        justify-content: center;
+        flex-direction: column;
+        gap: 6px;
+        padding: 24px;
+        background: linear-gradient(135deg, #12141c 0%, #090a0f 100%);
+        color: var(--text-secondary);
+        font-size: 14px;
+      }
+
+      .arc-card.has-error .arc-card-fallback {
+        display: flex;
+      }
+
+      .arc-card-scrim {
+        position: absolute;
+        inset: 0;
+        pointer-events: none;
+        background: linear-gradient(
+          180deg,
+          rgba(0, 0, 0, 0) 58%,
+          rgba(5, 5, 7, 0.72) 100%
+        );
+        opacity: 0;
+        transition: opacity 260ms ease;
+      }
+
+      .arc-card.is-active .arc-card-scrim {
+        opacity: 1;
+      }
+
+      .arc-zoom-hint {
+        position: absolute;
+        right: 14px;
+        bottom: 14px;
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        padding: 7px 12px;
+        border-radius: 10px;
+        background: rgba(12, 13, 18, 0.74);
+        border: 1px solid rgba(255, 255, 255, 0.14);
+        backdrop-filter: blur(14px);
+        color: #f4f4f5;
+        font-size: 12px;
+        font-weight: 500;
+        opacity: 0;
+        transform: translate3d(0, 4px, 0);
+        transition:
+          opacity 220ms ease,
+          transform 320ms var(--spring-snappy);
+      }
+
+      .arc-card.is-active:hover .arc-zoom-hint,
+      .arc-card.is-active:focus-visible .arc-zoom-hint {
+        opacity: 1;
+        transform: translate3d(0, 0, 0);
+      }
+
+      /* Carousel Controls & Caption */
+      .arc-controls {
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        gap: 18px;
+        margin-top: 4px;
+      }
+
+      .arc-nav-btn {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        width: 44px;
+        height: 44px;
+        border-radius: 999px;
+        background: var(--bg-elevated);
+        border: 1px solid var(--border-hairline);
+        color: var(--text-primary);
+        backdrop-filter: blur(16px);
+        cursor: pointer;
+        transition:
+          background-color 180ms ease,
+          border-color 180ms ease,
+          transform 280ms var(--spring-snappy);
+      }
+
+      .arc-nav-btn:hover {
+        background: rgba(255, 255, 255, 0.12);
+        border-color: var(--border-strong);
+      }
+
+      .arc-nav-btn:active {
+        transform: scale(0.92);
+      }
+
+      .arc-caption {
+        min-width: 190px;
+        text-align: center;
+      }
+
+      .arc-caption-title {
+        font-family: var(--font-display);
+        font-size: 15px;
+        font-weight: 600;
+        color: var(--text-primary);
+      }
+
+      .arc-caption-sub {
+        margin-top: 2px;
+        font-size: 12px;
+        color: var(--text-secondary);
+      }
+
+      .arc-dots {
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        gap: 8px;
+        margin-top: 14px;
+      }
+
+      .arc-dot {
+        width: 24px;
+        height: 4px;
+        padding: 0;
+        border: 0;
+        border-radius: 999px;
+        background: rgba(255, 255, 255, 0.2);
+        cursor: pointer;
+        transform: scaleX(0.42);
+        transition:
+          transform 360ms var(--spring-snappy),
+          background-color 220ms ease;
+      }
+
+      .arc-dot.is-active {
+        background: #ffffff;
+        transform: scaleX(1);
+      }
+
+      /* Lightbox Modal */
+      .lightbox {
+        position: fixed;
+        inset: 0;
+        z-index: 60;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        padding: 20px;
+        background: rgba(5, 5, 7, 0.88);
+        backdrop-filter: blur(22px);
+        -webkit-backdrop-filter: blur(22px);
+        opacity: 0;
+        pointer-events: none;
+        transition: opacity 260ms var(--spring-smooth);
+      }
+
+      .lightbox.is-open {
+        opacity: 1;
+        pointer-events: auto;
+      }
+
+      .lightbox-frame {
+        position: relative;
+        width: min(1060px, 100%);
+        transform: translate3d(0, 14px, 0) scale(0.96);
+        transition: transform 420ms var(--spring-smooth);
+      }
+
+      .lightbox.is-open .lightbox-frame {
+        transform: translate3d(0, 0, 0) scale(1);
+      }
+
+      .lightbox-media {
+        width: 100%;
+        aspect-ratio: 16 / 9;
+        border-radius: 22px;
+        overflow: hidden;
+        border: 1px solid rgba(255, 255, 255, 0.16);
+        background: #0b0c10;
+        box-shadow: 0 36px 80px rgba(0, 0, 0, 0.82);
+      }
+
+      .lightbox-media img {
+        display: block;
+        width: 100%;
+        height: 100%;
+        object-fit: cover;
+      }
+
+      .lightbox-bar {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 16px;
+        margin-top: 14px;
+        padding: 0 4px;
+      }
+
+      .lightbox-title {
+        font-family: var(--font-display);
+        font-size: 16px;
+        font-weight: 600;
+        color: var(--text-primary);
+      }
+
+      .lightbox-desc {
+        margin-top: 2px;
+        font-size: 13px;
+        color: var(--text-secondary);
+      }
+
+      .lightbox-actions {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        flex-shrink: 0;
+      }
+
+      .lightbox-btn {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        width: 42px;
+        height: 42px;
+        border-radius: 12px;
+        background: rgba(255, 255, 255, 0.08);
+        border: 1px solid var(--border-hairline);
+        color: var(--text-primary);
+        cursor: pointer;
+        transition:
+          background-color 180ms ease,
+          transform 260ms var(--spring-snappy);
+      }
+
+      .lightbox-btn:hover {
+        background: rgba(255, 255, 255, 0.16);
+      }
+
+      .lightbox-btn:active {
+        transform: scale(0.92);
+      }
+
+      /* Quiet Footer */
+      .site-footer {
+        max-width: 1080px;
+        width: 100%;
+        margin: 48px auto 0;
+        padding-top: 20px;
+        border-top: 1px solid rgba(255, 255, 255, 0.07);
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 16px;
+        flex-wrap: wrap;
+        font-size: 12px;
+        color: var(--text-muted);
+      }
+
+      .footer-link {
+        color: var(--text-secondary);
+        text-decoration: none;
+        transition: color 180ms ease;
+      }
+
+      .footer-link:hover {
+        color: #ffffff;
+      }
+
+      @media (max-width: 680px) {
+        .page-shell {
+          padding: 90px 16px 28px;
+        }
+        .install-box {
+          padding: 6px 6px 6px 14px;
+        }
+        .install-code {
+          font-size: 12px;
+        }
+        .arc-stage {
+          height: 270px;
+        }
+        .arc-card {
+          border-radius: 16px;
+        }
+        .showcase-section {
+          margin-top: 32px;
+        }
+      }
+
+      @media (prefers-reduced-motion: reduce) {
+        *,
+        *::before,
+        *::after {
+          transition-duration: 0.01ms !important;
+          animation-duration: 0.01ms !important;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <div class="ambient-glow" aria-hidden="true"></div>
+
+    <!-- 1. Floating Dynamic Pill -->
+    <header class="pill-dock">
+      <div class="dynamic-pill" id="dynamicPill" role="status" aria-live="polite">
+        <span class="pill-bg" aria-hidden="true"></span>
+
+        <div class="pill-state pill-state--default">
+          <span class="status-dot" aria-label="Live"></span>
+          <!-- EDITABLE PLACE 1 (HTML mirror): Tool / project name -->
+          <span class="pill-brand" id="pillBrand">CineGlass</span>
+          <span class="pill-divider" aria-hidden="true"></span>
+          <!-- EDITABLE PLACE 2 (HTML mirror): GitHub repository URL -->
+          <a
+            id="pillGithubLink"
+            class="pill-github"
+            href="https://github.com/alyoxx/CineGlass"
+            target="_blank"
+            rel="noopener noreferrer"
+            aria-label="Open GitHub repository"
+          >
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+              <path
+                d="M12 2C6.477 2 2 6.484 2 12.017c0 4.425 2.865 8.18 6.839 9.504.5.092.682-.217.682-.483 0-.237-.008-.868-.013-1.703-2.782.605-3.369-1.343-3.369-1.343-.454-1.158-1.11-1.466-1.11-1.466-.908-.62.069-.608.069-.608 1.003.07 1.53 1.032 1.53 1.032.892 1.53 2.341 1.088 2.91.832.092-.647.35-1.088.636-1.338-2.22-.253-4.555-1.113-4.555-4.951 0-1.093.39-1.988 1.029-2.688-.103-.253-.446-1.272.098-2.65 0 0 .84-.27 2.75 1.026A9.564 9.564 0 0112 6.844c.85.004 1.705.115 2.504.337 1.909-1.296 2.747-1.027 2.747-1.027.546 1.379.202 2.398.1 2.651.64.7 1.028 1.595 1.028 2.688 0 3.848-2.339 4.695-4.566 4.943.359.309.678.92.678 1.855 0 1.338-.012 2.419-.012 2.747 0 .268.18.58.688.482A10.019 10.019 0 0022 12.017C22 6.484 17.522 2 12 2z"
+              />
+            </svg>
+          </a>
+        </div>
+
+        <div class="pill-state pill-state--copied" aria-hidden="true">
+          <svg
+            width="15"
+            height="15"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="#34d399"
+            stroke-width="2.2"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+          >
+            <polyline points="20 6 9 17 4 12" />
+          </svg>
+          <span>Copied install command</span>
+        </div>
+      </div>
+    </header>
+
+    <main class="page-shell">
+      <div>
+        <!-- 2. Centered Main Section -->
+        <section class="hero">
+          <h1 class="hero-title" id="heroTitle">Cinema in Frosted Glass.</h1>
+          <p class="hero-subtitle" id="heroSubtitle">
+            Local-first streaming studio for series, anime, and films with instant Cloudflare Tunnel access.
+          </p>
+
+          <div class="install-wrap">
+            <div class="install-box">
+              <pre class="install-code"><span class="install-prompt" aria-hidden="true">$</span><code id="installCommandText">curl -sSL https://raw.githubusercontent.com/alyoxx/CineGlass/main/install.sh | bash</code></pre>
+              <button type="button" class="copy-btn" id="copyInstallBtn" aria-label="Copy install command">
+                <svg
+                  id="copyIcon"
+                  width="15"
+                  height="15"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="1.8"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                  aria-hidden="true"
+                >
+                  <rect x="9" y="9" width="13" height="13" rx="2" ry="2" />
+                  <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />
+                </svg>
+                <span id="copyBtnLabel">Copy</span>
+              </button>
+            </div>
+          </div>
+        </section>
+
+        <!-- 3. Interactive Semi-Circular Arc Carousel -->
+        <section class="showcase-section" aria-label="Interface Showcase">
+          <div class="arc-stage" id="arcStage">
+            <div class="arc-track" id="arcTrack"></div>
+          </div>
+
+          <div class="arc-controls">
+            <button type="button" class="arc-nav-btn" id="prevSlideBtn" aria-label="Previous screenshot">
+              <svg
+                width="18"
+                height="18"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="1.8"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+              >
+                <polyline points="15 18 9 12 15 6" />
+              </svg>
+            </button>
+
+            <div class="arc-caption">
+              <div class="arc-caption-title" id="captionTitle">Main Cinema View</div>
+              <div class="arc-caption-sub" id="captionSubtitle">
+                Widescreen hero showcase with frosted navigation and curated shelves
+              </div>
+            </div>
+
+            <button type="button" class="arc-nav-btn" id="nextSlideBtn" aria-label="Next screenshot">
+              <svg
+                width="18"
+                height="18"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="1.8"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+              >
+                <polyline points="9 18 15 12 9 6" />
+              </svg>
+            </button>
+          </div>
+
+          <div class="arc-dots" id="arcDots" role="tablist" aria-label="Choose screenshot"></div>
+        </section>
+      </div>
+
+      <footer class="site-footer">
+        <span id="footerCopyright">CineGlass · Self-Hosted Streaming Studio</span>
+        <a
+          id="footerRepoLink"
+          class="footer-link"
+          href="https://github.com/alyoxx/CineGlass"
+          target="_blank"
+          rel="noopener noreferrer"
+        >
+          GitHub Repository
+        </a>
+      </footer>
+    </main>
+
+    <!-- Lightbox Modal -->
+    <div class="lightbox" id="lightbox" role="dialog" aria-modal="true" aria-label="Screenshot Preview">
+      <div class="lightbox-frame" id="lightboxFrame">
+        <div class="lightbox-media">
+          <img id="lightboxImg" src="" alt="" referrerpolicy="no-referrer" />
+        </div>
+        <div class="lightbox-bar">
+          <div>
+            <div class="lightbox-title" id="lightboxTitle"></div>
+            <div class="lightbox-desc" id="lightboxDesc"></div>
+          </div>
+          <div class="lightbox-actions">
+            <button type="button" class="lightbox-btn" id="lbPrevBtn" aria-label="Previous screenshot">
+              <svg
+                width="18"
+                height="18"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="1.8"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+              >
+                <polyline points="15 18 9 12 15 6" />
+              </svg>
+            </button>
+            <button type="button" class="lightbox-btn" id="lbNextBtn" aria-label="Next screenshot">
+              <svg
+                width="18"
+                height="18"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="1.8"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+              >
+                <polyline points="9 18 15 12 9 6" />
+              </svg>
+            </button>
+            <button type="button" class="lightbox-btn" id="lbCloseBtn" aria-label="Close preview">
+              <svg
+                width="18"
+                height="18"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="1.8"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+              >
+                <line x1="18" y1="6" x2="6" y2="18" />
+                <line x1="6" y1="6" x2="18" y2="18" />
+              </svg>
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <script>
+      (function () {
+        'use strict';
+
+        // =========================================================================
+        // CENTRAL CONFIGURATION — Update these fields to customize this promo page
+        // =========================================================================
+        var SITE_CONFIG = {
+          projectName: 'CineGlass',
+          repoUrl: 'https://github.com/alyoxx/CineGlass',
+          heroTitle: 'Cinema in Frosted Glass.',
+          heroSubtitle:
+            'Local-first streaming studio for series, anime, and films with instant Cloudflare Tunnel access.',
+          installCommand:
+            'curl -sSL https://raw.githubusercontent.com/alyoxx/CineGlass/main/install.sh | bash',
+          screenshots: [
+            {
+              src: './assets/main-ui-home.jpg',
+              title: 'Main Cinema View',
+              subtitle: 'Widescreen hero showcase with frosted navigation and curated shelves',
+            },
+            {
+              src: './assets/main-ui-tunnel.jpg',
+              title: 'Cloudflare Tunnel & QR',
+              subtitle: 'One-click public HTTPS access with scannable mobile QR code',
+            },
+            {
+              src: './assets/main-ui-detail.jpg',
+              title: 'Series & Episode Guide',
+              subtitle: 'Seasons, episode progress bars, and automatic stream matching',
+            },
+            {
+              src: './assets/main-ui-player.jpg',
+              title: 'Theatrical Adaptive Player',
+              subtitle: 'HLS & MP4 playback with +85s intro skip and subtitle sync',
+            },
+            {
+              src: './assets/main-ui-search.jpg',
+              title: 'Spotlight Search',
+              subtitle: 'Instant Cmd+K discovery across TVmaze, AniList, and Moviebox',
+            },
+          ],
+        };
+
+        // Sync static DOM from SITE_CONFIG safely
+        var safeRepoUrl = /^https:\/\//i.test(SITE_CONFIG.repoUrl)
+          ? SITE_CONFIG.repoUrl
+          : 'https://github.com';
+
+        document.title = SITE_CONFIG.projectName + ' — ' + SITE_CONFIG.heroTitle;
+        document.getElementById('pillBrand').textContent = SITE_CONFIG.projectName;
+        document.getElementById('pillGithubLink').setAttribute('href', safeRepoUrl);
+        document.getElementById('footerRepoLink').setAttribute('href', safeRepoUrl);
+        document.getElementById('footerCopyright').textContent =
+          SITE_CONFIG.projectName + ' · Self-Hosted Streaming Studio';
+        document.getElementById('heroTitle').textContent = SITE_CONFIG.heroTitle;
+        document.getElementById('heroSubtitle').textContent = SITE_CONFIG.heroSubtitle;
+        document.getElementById('installCommandText').textContent = SITE_CONFIG.installCommand;
+
+        // =========================================================================
+        // COPY INSTALL COMMAND + DYNAMIC PILL MORPH
+        // =========================================================================
+        var dynamicPill = document.getElementById('dynamicPill');
+        var copyBtn = document.getElementById('copyInstallBtn');
+        var copyBtnLabel = document.getElementById('copyBtnLabel');
+        var copyResetTimer = null;
+
+        function copyTextFallback(text) {
+          var ta = document.createElement('textarea');
+          ta.value = text;
+          ta.setAttribute('readonly', '');
+          ta.style.position = 'fixed';
+          ta.style.opacity = '0';
+          document.body.appendChild(ta);
+          ta.select();
+          try {
+            document.execCommand('copy');
+          } finally {
+            document.body.removeChild(ta);
+          }
+        }
+
+        function triggerCopyFeedback() {
+          if (copyResetTimer) {
+            window.clearTimeout(copyResetTimer);
+          }
+          dynamicPill.classList.add('is-copied');
+          copyBtn.classList.add('is-done');
+          copyBtnLabel.textContent = 'Copied';
+
+          copyResetTimer = window.setTimeout(function () {
+            dynamicPill.classList.remove('is-copied');
+            copyBtn.classList.remove('is-done');
+            copyBtnLabel.textContent = 'Copy';
+          }, 2200);
+        }
+
+        copyBtn.addEventListener('click', function () {
+          var cmd = SITE_CONFIG.installCommand;
+          if (navigator.clipboard && window.isSecureContext) {
+            navigator.clipboard
+              .writeText(cmd)
+              .then(triggerCopyFeedback)
+              .catch(function () {
+                copyTextFallback(cmd);
+                triggerCopyFeedback();
+              });
+          } else {
+            copyTextFallback(cmd);
+            triggerCopyFeedback();
+          }
+        });
+
+        // =========================================================================
+        // SEMI-CIRCULAR ARC CAROUSEL + LIGHTBOX
+        // =========================================================================
+        var slides = SITE_CONFIG.screenshots;
+        var activeIndex = 0;
+        var dragOffsetPx = 0;
+        var isDragging = false;
+        var dragStartX = 0;
+        var dragMoved = false;
+
+        var arcStage = document.getElementById('arcStage');
+        var arcTrack = document.getElementById('arcTrack');
+        var arcDots = document.getElementById('arcDots');
+        var captionTitle = document.getElementById('captionTitle');
+        var captionSubtitle = document.getElementById('captionSubtitle');
+        var prevSlideBtn = document.getElementById('prevSlideBtn');
+        var nextSlideBtn = document.getElementById('nextSlideBtn');
+
+        var lightbox = document.getElementById('lightbox');
+        var lightboxImg = document.getElementById('lightboxImg');
+        var lightboxTitle = document.getElementById('lightboxTitle');
+        var lightboxDesc = document.getElementById('lightboxDesc');
+        var lbPrevBtn = document.getElementById('lbPrevBtn');
+        var lbNextBtn = document.getElementById('lbNextBtn');
+        var lbCloseBtn = document.getElementById('lbCloseBtn');
+
+        var cardEls = [];
+        var dotEls = [];
+
+        function buildCarousel() {
+          slides.forEach(function (slide, idx) {
+            var card = document.createElement('button');
+            card.type = 'button';
+            card.className = 'arc-card';
+            card.setAttribute('aria-label', slide.title + ' — preview');
+
+            var img = document.createElement('img');
+            img.src = slide.src;
+            img.alt = slide.title;
+            img.loading = idx === 0 ? 'eager' : 'lazy';
+            img.referrerPolicy = 'no-referrer';
+            img.addEventListener('error', function () {
+              card.classList.add('has-error');
+            });
+
+            var fallback = document.createElement('div');
+            fallback.className = 'arc-card-fallback';
+            var fbTitle = document.createElement('strong');
+            fbTitle.textContent = slide.title;
+            var fbPath = document.createElement('span');
+            fbPath.textContent = slide.src;
+            fallback.appendChild(fbTitle);
+            fallback.appendChild(fbPath);
+
+            var scrim = document.createElement('div');
+            scrim.className = 'arc-card-scrim';
+
+            var hint = document.createElement('div');
+            hint.className = 'arc-zoom-hint';
+            hint.textContent = 'Expand preview';
+
+            card.appendChild(img);
+            card.appendChild(fallback);
+            card.appendChild(scrim);
+            card.appendChild(hint);
+
+            card.addEventListener('click', function () {
+              if (dragMoved) return;
+              if (idx === activeIndex) {
+                openLightbox(idx);
+              } else {
+                setActive(idx);
+              }
+            });
+
+            arcTrack.appendChild(card);
+            cardEls.push(card);
+
+            var dot = document.createElement('button');
+            dot.type = 'button';
+            dot.className = 'arc-dot';
+            dot.setAttribute('role', 'tab');
+            dot.setAttribute('aria-label', slide.title);
+            dot.addEventListener('click', function () {
+              setActive(idx);
+            });
+            arcDots.appendChild(dot);
+            dotEls.push(dot);
+          });
+        }
+
+        function signedCircularOffset(index, active, total) {
+          var diff = index - active;
+          var half = total / 2;
+          if (diff > half) diff -= total;
+          if (diff < -half) diff += total;
+          return diff;
+        }
+
+        function renderArc() {
+          var total = slides.length;
+          var vw = window.innerWidth || 1280;
+          var radiusX = vw < 680 ? vw * 0.72 : Math.min(vw * 0.68, 840);
+          var radiusY = vw < 680 ? 150 : 230;
+          var dragFactor = dragOffsetPx / Math.max(220, vw * 0.28);
+
+          cardEls.forEach(function (card, idx) {
+            var d = signedCircularOffset(idx, activeIndex, total) + dragFactor;
+            var absD = Math.abs(d);
+            var theta = d * 0.43; // ~24.6 deg step along semi-circular arc
+            var x = Math.sin(theta) * radiusX;
+            var y = (1 - Math.cos(theta)) * radiusY;
+            var rotate = d * 11;
+            var scale = Math.max(0.64, 1 - absD * 0.14);
+            var opacity = absD > 2.35 ? 0 : Math.max(0, 1 - absD * 0.3);
+            var z = 30 - Math.round(absD * 6);
+
+            card.style.zIndex = String(z);
+            card.style.opacity = String(opacity);
+            card.style.pointerEvents = absD > 2.1 ? 'none' : 'auto';
+            card.style.transform =
+              'translate3d(calc(-50% + ' +
+              x.toFixed(1) +
+              'px), ' +
+              y.toFixed(1) +
+              'px, 0) rotate(' +
+              rotate.toFixed(2) +
+              'deg) scale(' +
+              scale.toFixed(3) +
+              ')';
+
+            if (idx === activeIndex && !isDragging) {
+              card.classList.add('is-active');
+            } else {
+              card.classList.remove('is-active');
+            }
+          });
+
+          dotEls.forEach(function (dot, idx) {
+            var isCur = idx === activeIndex;
+            dot.classList.toggle('is-active', isCur);
+            dot.setAttribute('aria-selected', isCur ? 'true' : 'false');
+          });
+
+          var current = slides[activeIndex];
+          captionTitle.textContent = current.title;
+          captionSubtitle.textContent = current.subtitle;
+
+          if (lightbox.classList.contains('is-open')) {
+            syncLightboxContent();
+          }
+        }
+
+        function setActive(index) {
+          var total = slides.length;
+          activeIndex = ((index % total) + total) % total;
+          dragOffsetPx = 0;
+          renderArc();
+        }
+
+        function syncLightboxContent() {
+          var current = slides[activeIndex];
+          lightboxImg.src = current.src;
+          lightboxImg.alt = current.title;
+          lightboxTitle.textContent = current.title;
+          lightboxDesc.textContent = current.subtitle;
+        }
+
+        function openLightbox(index) {
+          if (typeof index === 'number') {
+            activeIndex = index;
+          }
+          syncLightboxContent();
+          lightbox.classList.add('is-open');
+          lbCloseBtn.focus();
+        }
+
+        function closeLightbox() {
+          lightbox.classList.remove('is-open');
+        }
+
+        prevSlideBtn.addEventListener('click', function () {
+          setActive(activeIndex - 1);
+        });
+
+        nextSlideBtn.addEventListener('click', function () {
+          setActive(activeIndex + 1);
+        });
+
+        lbPrevBtn.addEventListener('click', function () {
+          setActive(activeIndex - 1);
+        });
+
+        lbNextBtn.addEventListener('click', function () {
+          setActive(activeIndex + 1);
+        });
+
+        lbCloseBtn.addEventListener('click', closeLightbox);
+
+        lightbox.addEventListener('click', function (e) {
+          if (e.target === lightbox) {
+            closeLightbox();
+          }
+        });
+
+        window.addEventListener('keydown', function (e) {
+          if (e.key === 'Escape' && lightbox.classList.contains('is-open')) {
+            closeLightbox();
+          } else if (e.key === 'ArrowLeft') {
+            setActive(activeIndex - 1);
+          } else if (e.key === 'ArrowRight') {
+            setActive(activeIndex + 1);
+          }
+        });
+
+        // Pointer swipe / drag along arc
+        arcStage.addEventListener('pointerdown', function (e) {
+          if (e.button !== 0 && e.pointerType === 'mouse') return;
+          isDragging = true;
+          dragMoved = false;
+          dragStartX = e.clientX;
+          dragOffsetPx = 0;
+          cardEls.forEach(function (c) {
+            c.classList.add('is-dragging');
+          });
+        });
+
+        window.addEventListener('pointermove', function (e) {
+          if (!isDragging) return;
+          var delta = e.clientX - dragStartX;
+          if (Math.abs(delta) > 8) {
+            dragMoved = true;
+          }
+          dragOffsetPx = delta;
+          renderArc();
+        });
+
+        function finishDrag() {
+          if (!isDragging) return;
+          isDragging = false;
+          cardEls.forEach(function (c) {
+            c.classList.remove('is-dragging');
+          });
+
+          if (dragOffsetPx > 56) {
+            setActive(activeIndex - 1);
+          } else if (dragOffsetPx < -56) {
+            setActive(activeIndex + 1);
+          } else {
+            dragOffsetPx = 0;
+            renderArc();
+          }
+
+          window.setTimeout(function () {
+            dragMoved = false;
+          }, 40);
+        }
+
+        window.addEventListener('pointerup', finishDrag);
+        window.addEventListener('pointercancel', finishDrag);
+        window.addEventListener('resize', renderArc);
+
+        buildCarousel();
+        renderArc();
+      })();
+    </script>
+  </body>
+</html>
