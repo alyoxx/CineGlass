@@ -1,0 +1,6 @@
+{
+  "name": "CineGlass",
+  "description": "Apple-inspired frosted glass local streaming interface powered by TVmaze metadata and Moviebox-API.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

@@ -1,0 +1,345 @@
+"""Bridge layer for walterwhite-69/Moviebox-API."""
+
+from __future__ import annotations
+
+import asyncio
+import os
+import re
+import socket
+import subprocess
+import sys
+from pathlib import Path
+from typing import Any, Optional
+from urllib.parse import urlencode
+
+import httpx
+
+DEFAULT_MOVIEBOX_URL = os.environ.get("MOVIEBOX_API_URL", "http://127.0.0.1:8001").rstrip("/")
+DEFAULT_MOVIEBOX_DIR = os.environ.get(
+    "MOVIEBOX_API_DIR",
+    str(Path.home() / ".cineglass" / "Moviebox-API"),
+)
+
+
+def _normalize_title(title: str) -> str:
+    return re.sub(r"[^a-z0-9\u0600-\u06ff]+", " ", title.lower()).strip()
+
+
+def _is_port_open(host: str, port: int) -> bool:
+    try:
+        with socket.create_connection((host, port), timeout=0.6):
+            return True
+    except OSError:
+        return False
+
+
+def _pick_moviebox_python(moviebox_dir: Path) -> str:
+    candidates = [
+        Path.home() / ".cineglass" / "moviebox-venv" / "bin" / "python",
+        moviebox_dir / "venv" / "bin" / "python",
+        moviebox_dir / ".venv" / "bin" / "python",
+        Path(sys.executable),
+    ]
+    for candidate in candidates:
+        if candidate.exists():
+            return str(candidate)
+    return sys.executable
+
+
+class MovieboxBridge:
+    """Manages and queries the walterwhite-69/Moviebox-API service."""
+
+    def __init__(self, base_url: str = DEFAULT_MOVIEBOX_URL) -> None:
+        self.base_url = base_url.rstrip("/")
+        self._process: Optional[subprocess.Popen[bytes]] = None
+        self._client = httpx.AsyncClient(
+            timeout=httpx.Timeout(22.0, connect=4.0),
+            headers={"Accept": "application/json", "User-Agent": "CineGlass/1.0"},
+        )
+
+    async def start_managed_service(self) -> bool:
+        """Auto-start Moviebox-API if installed locally and not already running."""
+        if await self.is_healthy():
+            return True
+
+        # Only auto-spawn if pointing to local loopback port
+        if "127.0.0.1:8001" not in self.base_url and "localhost:8001" not in self.base_url:
+            return False
+
+        moviebox_dir = Path(DEFAULT_MOVIEBOX_DIR)
+        if not moviebox_dir.exists():
+            local_fallback = Path.cwd() / "Moviebox-API"
+            if local_fallback.exists():
+                moviebox_dir = local_fallback
+            else:
+                return False
+
+        if _is_port_open("127.0.0.1", 8001):
+            return await self.is_healthy()
+
+        python_bin = _pick_moviebox_python(moviebox_dir)
+        entry_module = "main:app" if (moviebox_dir / "main.py").exists() else "app:app"
+        cmd = [python_bin, "-m", "uvicorn", entry_module, "--host", "127.0.0.1", "--port", "8001"]
+
+        try:
+            self._process = subprocess.Popen(
+                cmd,
+                cwd=str(moviebox_dir),
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+            for _ in range(16):
+                await asyncio.sleep(0.35)
+                if await self.is_healthy():
+                    return True
+        except OSError:
+            return False
+        return False
+
+    async def close(self) -> None:
+        await self._client.aclose()
+        if self._process and self._process.poll() is None:
+            self._process.terminate()
+            try:
+                self._process.wait(timeout=4)
+            except subprocess.TimeoutExpired:
+                self._process.kill()
+
+    async def is_healthy(self) -> bool:
+        try:
+            resp = await self._client.get(self.base_url, timeout=1.8)
+            return resp.status_code < 500
+        except httpx.HTTPError:
+            return False
+
+    async def search(self, query: str) -> list[dict[str, Any]]:
+        if not query.strip():
+            return []
+        try:
+            resp = await self._client.get(f"{self.base_url}/search", params={"q": query.strip()})
+            resp.raise_for_status()
+            data = resp.json()
+        except httpx.HTTPError:
+            return []
+
+        raw_items = data if isinstance(data, list) else data.get("results") or data.get("items") or data.get("data") or []
+        normalized: list[dict[str, Any]] = []
+        for item in raw_items:
+            if not isinstance(item, dict):
+                continue
+            subject_id = str(item.get("subject_id") or item.get("subjectId") or item.get("id") or "")
+            if not subject_id:
+                continue
+            raw_type = str(item.get("subjectType") or item.get("type") or "").lower()
+            is_series = raw_type in {"2", "tv", "series", "show"}
+            cover = item.get("cover") if isinstance(item.get("cover"), dict) else {}
+            poster = item.get("poster") or cover.get("url") or item.get("image")
+            release = str(item.get("releaseDate") or item.get("year") or "")
+            year = release[:4] if len(release) >= 4 else None
+            rating_raw = item.get("imdbRatingValue") or item.get("rating")
+            try:
+                rating = float(rating_raw) if rating_raw else None
+            except (TypeError, ValueError):
+                rating = None
+
+            normalized.append(
+                {
+                    "id": f"moviebox:{subject_id}",
+                    "subject_id": subject_id,
+                    "tvmaze_id": None,
+                    "title": item.get("title") or item.get("name") or "Untitled",
+                    "media_type": "series" if is_series else "movie",
+                    "year": year,
+                    "rating": rating,
+                    "genres": item.get("genre") if isinstance(item.get("genre"), list) else [],
+                    "poster": poster,
+                    "poster_medium": poster,
+                    "summary": item.get("description") or item.get("overview") or "",
+                    "source": "moviebox",
+                }
+            )
+        return normalized
+
+    async def get_episodes(self, subject_id: str) -> dict[str, Any]:
+        resp = await self._client.get(f"{self.base_url}/episodes/{subject_id}")
+        resp.raise_for_status()
+        return resp.json()
+
+    async def match_subject(self, title: str, year: Optional[str], media_type: str) -> Optional[dict[str, Any]]:
+        candidates = await self.search(title)
+        if not candidates:
+            return None
+        target = _normalize_title(title)
+        scored: list[tuple[int, dict[str, Any]]] = []
+        for item in candidates:
+            score = 0
+            cand_title = _normalize_title(item.get("title") or "")
+            if cand_title == target:
+                score += 10
+            elif target in cand_title or cand_title in target:
+                score += 5
+            if year and item.get("year") == str(year):
+                score += 4
+            if item.get("media_type") == media_type:
+                score += 2
+            scored.append((score, item))
+        scored.sort(key=lambda pair: pair[0], reverse=True)
+        return scored[0][1]
+
+    @staticmethod
+    def _build_proxy_stream_url(raw_url: str, headers: Optional[dict[str, str]] = None) -> str:
+        params: dict[str, str] = {"url": raw_url}
+        if headers:
+            if headers.get("Referer"):
+                params["referer"] = headers["Referer"]
+            if headers.get("Cookie"):
+                params["cookie"] = headers["Cookie"]
+        return f"/api/proxy/stream?{urlencode(params)}"
+
+    @staticmethod
+    def _build_proxy_subtitle_url(raw_url: str) -> str:
+        return f"/api/proxy/subtitle?{urlencode({'url': raw_url})}"
+
+    @staticmethod
+    def _extract_streams(payload: Any) -> list[dict[str, Any]]:
+        if isinstance(payload, list):
+            raw_streams = payload
+        elif isinstance(payload, dict):
+            raw_streams = (
+                payload.get("streams")
+                or payload.get("sources")
+                or payload.get("downloads")
+                or payload.get("data")
+                or ([payload] if payload.get("url") else [])
+            )
+            headers = payload.get("headers") if isinstance(payload.get("headers"), dict) else {}
+        else:
+            return []
+
+        if isinstance(payload, list):
+            headers = {}
+
+        streams: list[dict[str, Any]] = []
+        for entry in raw_streams:
+            if not isinstance(entry, dict):
+                continue
+            url = entry.get("url") or entry.get("src") or entry.get("stream_url")
+            if not url:
+                continue
+            entry_headers = entry.get("headers") if isinstance(entry.get("headers"), dict) else headers
+            quality = str(entry.get("resolution") or entry.get("quality") or entry.get("label") or "Auto")
+            stream_format = str(entry.get("format") or entry.get("type") or "").lower()
+            is_hls = ".m3u8" in url.lower() or "hls" in stream_format or "mpegurl" in stream_format
+            streams.append(
+                {
+                    "quality": quality,
+                    "format": "hls" if is_hls else "mp4",
+                    "raw_url": url,
+                    "proxy_url": MovieboxBridge._build_proxy_stream_url(url, entry_headers),
+                    "size": entry.get("size"),
+                }
+            )
+
+        # Sort highest numeric resolution first (1080p -> 720p -> 480p -> Auto)
+        def _res_score(item: dict[str, Any]) -> int:
+            match = re.search(r"(\d{3,4})", item["quality"])
+            return int(match.group(1)) if match else (9999 if item["format"] == "hls" else 0)
+
+        streams.sort(key=_res_score, reverse=True)
+        return streams
+
+    @staticmethod
+    def _extract_captions(payload: Any) -> list[dict[str, Any]]:
+        if isinstance(payload, list):
+            raw_captions = payload
+        elif isinstance(payload, dict):
+            raw_captions = payload.get("captions") or payload.get("subtitles") or payload.get("data") or []
+        else:
+            return []
+
+        captions: list[dict[str, Any]] = []
+        for entry in raw_captions:
+            if not isinstance(entry, dict):
+                continue
+            url = entry.get("url") or entry.get("src")
+            if not url:
+                continue
+            lang = str(entry.get("lan") or entry.get("lang") or entry.get("srclang") or "en")
+            label = str(entry.get("lanName") or entry.get("label") or entry.get("language") or lang.upper())
+            captions.append(
+                {
+                    "lang": lang,
+                    "label": label,
+                    "raw_url": url,
+                    "proxy_url": MovieboxBridge._build_proxy_subtitle_url(url),
+                    "default": lang.lower().startswith("ar"),
+                }
+            )
+
+        # Prioritize Arabic and English tracks at top of menu
+        captions.sort(key=lambda c: (0 if c["lang"].lower().startswith("ar") else 1 if c["lang"].lower().startswith("en") else 2, c["label"]))
+        return captions
+
+    async def resolve_media(
+        self,
+        title: str,
+        media_type: str = "series",
+        year: Optional[str] = None,
+        subject_id: Optional[str] = None,
+        season: Optional[int] = None,
+        episode: Optional[int] = None,
+    ) -> dict[str, Any]:
+        healthy = await self.is_healthy()
+        if not healthy:
+            return {
+                "ready": False,
+                "bridge_connected": False,
+                "reason": "moviebox_offline",
+                "moviebox_url": self.base_url,
+                "subject_id": subject_id,
+                "streams": [],
+                "captions": [],
+            }
+
+        resolved_subject_id = subject_id
+        if not resolved_subject_id:
+            match = await self.match_subject(title=title, year=year, media_type=media_type)
+            if not match:
+                return {
+                    "ready": False,
+                    "bridge_connected": True,
+                    "reason": "not_found_on_moviebox",
+                    "moviebox_url": self.base_url,
+                    "subject_id": None,
+                    "streams": [],
+                    "captions": [],
+                }
+            resolved_subject_id = match["subject_id"]
+
+        params: dict[str, Any] = {}
+        if media_type == "series" and season is not None and episode is not None:
+            params = {"se": season, "ep": episode}
+
+        stream_req = self._client.get(f"{self.base_url}/api/stream/{resolved_subject_id}", params=params)
+        captions_req = self._client.get(f"{self.base_url}/api/stream/{resolved_subject_id}/captions", params=params)
+
+        stream_res, captions_res = await asyncio.gather(stream_req, captions_req, return_exceptions=True)
+
+        streams: list[dict[str, Any]] = []
+        captions: list[dict[str, Any]] = []
+
+        if isinstance(stream_res, httpx.Response) and stream_res.status_code < 400:
+            streams = self._extract_streams(stream_res.json())
+
+        if isinstance(captions_res, httpx.Response) and captions_res.status_code < 400:
+            captions = self._extract_captions(captions_res.json())
+
+        return {
+            "ready": len(streams) > 0,
+            "bridge_connected": True,
+            "reason": "ok" if streams else "no_streams_returned",
+            "moviebox_url": self.base_url,
+            "subject_id": resolved_subject_id,
+            "streams": streams,
+            "captions": captions,
+        }

@@ -1,0 +1,646 @@
+import dotenv from 'dotenv';
+import express, { type Request, type Response } from 'express';
+import dns from 'node:dns/promises';
+import net from 'node:net';
+import path from 'node:path';
+import { Readable } from 'node:stream';
+import { fileURLToPath } from 'node:url';
+
+dotenv.config();
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const PORT = 3000;
+const TVMAZE_BASE = 'https://api.tvmaze.com';
+const DEFAULT_MOVIEBOX_URL = (process.env.MOVIEBOX_API_URL || 'http://127.0.0.1:8001').replace(/\/+$/, '');
+
+interface CacheEntry<T> {
+  expiresAt: number;
+  data: T;
+}
+
+const cache = new Map<string, CacheEntry<unknown>>();
+const CACHE_TTL_MS = 10 * 60 * 1000;
+
+function getCached<T>(key: string): T | null {
+  const entry = cache.get(key);
+  if (!entry) return null;
+  if (Date.now() > entry.expiresAt) {
+    cache.delete(key);
+    return null;
+  }
+  return entry.data as T;
+}
+
+function setCached<T>(key: string, data: T): T {
+  cache.set(key, { expiresAt: Date.now() + CACHE_TTL_MS, data });
+  return data;
+}
+
+function stripHtml(raw: string | null | undefined): string {
+  if (!raw) return '';
+  return raw
+    .replace(/<[^>]+>/g, '')
+    .replace(/&amp;/g, '&')
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&quot;/g, '"')
+    .replace(/&#039;/g, "'")
+    .trim();
+}
+
+function normalizeShow(show: Record<string, any>) {
+  const image = show.image || {};
+  const rating = show.rating?.average ?? null;
+  const network = show.network?.name || show.webChannel?.name || null;
+  const premiered = String(show.premiered || '');
+  const year = premiered.length >= 4 ? premiered.slice(0, 4) : null;
+
+  return {
+    id: `tvmaze:${show.id}`,
+    tvmaze_id: show.id,
+    subject_id: null as string | null,
+    title: show.name || 'Untitled',
+    media_type: 'series',
+    year,
+    rating,
+    genres: Array.isArray(show.genres) ? show.genres : [],
+    language: show.language || 'English',
+    status: show.status || '',
+    runtime: show.runtime || show.averageRuntime || null,
+    network,
+    poster: image.original || image.medium || null,
+    poster_medium: image.medium || image.original || null,
+    summary: stripHtml(show.summary),
+    source: 'tvmaze',
+  };
+}
+
+function normalizeEpisode(ep: Record<string, any>) {
+  const image = ep.image || {};
+  return {
+    id: ep.id,
+    name: ep.name || `Episode ${ep.number ?? ''}`,
+    season: ep.season || 1,
+    number: ep.number || 1,
+    airdate: ep.airdate || null,
+    runtime: ep.runtime || null,
+    rating: ep.rating?.average ?? null,
+    still: image.original || image.medium || null,
+    summary: stripHtml(ep.summary),
+  };
+}
+
+function isPrivateIp(ip: string): boolean {
+  if (net.isIPv4(ip)) {
+    const parts = ip.split('.').map(Number);
+    const [a, b] = parts;
+    if (a === 10 || a === 127 || a === 0) return true;
+    if (a === 169 && b === 254) return true;
+    if (a === 172 && b >= 16 && b <= 31) return true;
+    if (a === 192 && b === 168) return true;
+    if (a >= 224) return true;
+    return false;
+  }
+  if (net.isIPv6(ip)) {
+    const lower = ip.toLowerCase();
+    if (lower === '::1' || lower === '::' || lower.startsWith('fc') || lower.startsWith('fd') || lower.startsWith('fe80')) {
+      return true;
+    }
+  }
+  return false;
+}
+
+async function validateExternalUrl(rawUrl: string): Promise<URL> {
+  let parsed: URL;
+  try {
+    parsed = new URL(rawUrl);
+  } catch {
+    throw new Error('Invalid URL');
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    throw new Error('Unsupported URL scheme');
+  }
+  const hostname = parsed.hostname.toLowerCase();
+  if (hostname === 'localhost' || hostname === 'metadata.google.internal' || hostname.endsWith('.local')) {
+    throw new Error('Blocked internal host');
+  }
+  if (net.isIP(hostname) && isPrivateIp(hostname)) {
+    throw new Error('Blocked private IP');
+  }
+  try {
+    const records = await dns.lookup(hostname, { all: true });
+    for (const rec of records) {
+      if (isPrivateIp(rec.address)) {
+        throw new Error('Blocked private network address');
+      }
+    }
+  } catch (err) {
+    if (err instanceof Error && err.message.startsWith('Blocked')) {
+      throw err;
+    }
+    throw new Error('Failed to resolve upstream host');
+  }
+  return parsed;
+}
+
+function convertSrtToVtt(rawBytes: ArrayBuffer): string {
+  let text: string;
+  try {
+    text = new TextDecoder('utf-8', { fatal: true }).decode(rawBytes);
+  } catch {
+    try {
+      text = new TextDecoder('windows-1256').decode(rawBytes);
+    } catch {
+      text = new TextDecoder('latin1').decode(rawBytes);
+    }
+  }
+  const normalized = text.replace(/^\uFEFF/, '').replace(/\r\n/g, '\n').replace(/\r/g, '\n').trim();
+  if (normalized.toUpperCase().startsWith('WEBVTT')) {
+    return normalized + '\n';
+  }
+
+  const blocks = normalized.split(/\n{2,}/);
+  const cues: string[] = ['WEBVTT', ''];
+  const tsRegex = /(\d{1,2}:\d{2}:\d{2}),(\d{3})\s*-->\s*(\d{1,2}:\d{2}:\d{2}),(\d{3})/g;
+
+  for (const block of blocks) {
+    let lines = block.split('\n').filter((line) => line.trim() !== '');
+    if (lines.length === 0) continue;
+    if (/^\d+$/.test(lines[0].trim()) && lines.length > 1) {
+      lines = lines.slice(1);
+    }
+    lines[0] = lines[0].replace(tsRegex, '$1.$2 --> $3.$4');
+    cues.push(lines.join('\n'));
+    cues.push('');
+  }
+  return cues.join('\n');
+}
+
+function rewriteM3u8Manifest(manifest: string, baseUrl: string, referer?: string, cookie?: string): string {
+  const wrap = (target: string) => {
+    const absolute = new URL(target, baseUrl).toString();
+    const params = new URLSearchParams({ url: absolute });
+    if (referer) params.set('referer', referer);
+    if (cookie) params.set('cookie', cookie);
+    return `/api/proxy/stream?${params.toString()}`;
+  };
+
+  return (
+    manifest
+      .split('\n')
+      .map((rawLine) => {
+        const line = rawLine.trim();
+        if (!line) return rawLine;
+        if (line.startsWith('#')) {
+          return rawLine.replace(/URI="([^"]+)"/g, (_, uri) => `URI="${wrap(uri)}"`);
+        }
+        return wrap(line);
+      })
+      .join('\n') + '\n'
+  );
+}
+
+function normalizeTitle(title: string): string {
+  return title
+    .toLowerCase()
+    .replace(/[^a-z0-9\u0600-\u06ff]+/g, ' ')
+    .trim();
+}
+
+async function checkMovieboxHealthy(baseUrl: string): Promise<boolean> {
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 1600);
+    const resp = await fetch(baseUrl, { signal: controller.signal });
+    clearTimeout(timer);
+    return resp.status < 500;
+  } catch {
+    return false;
+  }
+}
+
+async function searchMoviebox(baseUrl: string, query: string) {
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 4500);
+    const resp = await fetch(`${baseUrl}/search?q=${encodeURIComponent(query)}`, { signal: controller.signal });
+    clearTimeout(timer);
+    if (!resp.ok) return [];
+    const data = await resp.json();
+    const rawItems: any[] = Array.isArray(data)
+      ? data
+      : data?.results || data?.items || data?.data || [];
+
+    return rawItems
+      .map((item) => {
+        const subjectId = String(item.subject_id || item.subjectId || item.id || '');
+        if (!subjectId) return null;
+        const rawType = String(item.subjectType || item.type || '').toLowerCase();
+        const isSeries = ['2', 'tv', 'series', 'show'].includes(rawType);
+        const poster = item.poster || item.cover?.url || item.image || null;
+        const release = String(item.releaseDate || item.year || '');
+        const ratingNum = Number(item.imdbRatingValue || item.rating);
+
+        return {
+          id: `moviebox:${subjectId}`,
+          subject_id: subjectId,
+          tvmaze_id: null as number | null,
+          title: item.title || item.name || 'Untitled',
+          media_type: isSeries ? 'series' : 'movie',
+          year: release.length >= 4 ? release.slice(0, 4) : null,
+          rating: Number.isFinite(ratingNum) && ratingNum > 0 ? ratingNum : null,
+          genres: Array.isArray(item.genre) ? item.genre : [],
+          poster,
+          poster_medium: poster,
+          summary: item.description || item.overview || '',
+          source: 'moviebox',
+        };
+      })
+      .filter(Boolean);
+  } catch {
+    return [];
+  }
+}
+
+async function startServer() {
+  const app = express();
+  app.use(express.json());
+
+  app.get('/api/health', async (_req: Request, res: Response) => {
+    const healthy = await checkMovieboxHealthy(DEFAULT_MOVIEBOX_URL);
+    res.json({
+      status: 'ok',
+      service: 'CineGlass',
+      moviebox_connected: healthy,
+      moviebox_url: DEFAULT_MOVIEBOX_URL,
+      runtime: 'preview',
+    });
+  });
+
+  app.get('/api/catalog', async (_req: Request, res: Response) => {
+    try {
+      const cached = getCached<Record<string, unknown>>('catalog:home');
+      const bridgeHealthy = await checkMovieboxHealthy(DEFAULT_MOVIEBOX_URL);
+      if (cached) {
+        return res.json({ ...cached, bridge_connected: bridgeHealthy });
+      }
+
+      const resp = await fetch(`${TVMAZE_BASE}/shows?page=0`);
+      if (!resp.ok) {
+        return res.status(502).json({ error: 'TVmaze unavailable' });
+      }
+      const rawShows: any[] = await resp.json();
+      const withImages = rawShows
+        .filter((s) => s && s.image?.original)
+        .map(normalizeShow)
+        .sort((a, b) => (b.rating ?? 0) - (a.rating ?? 0));
+
+      const featured = withImages[0] ?? null;
+      const trending = withImages.slice(0, 18);
+      const scifi = withImages.filter((s) => s.genres.includes('Science-Fiction') || s.genres.includes('Thriller')).slice(0, 12);
+      const drama = withImages.filter((s) => s.genres.includes('Drama')).slice(0, 12);
+      const comedy = withImages.filter((s) => s.genres.includes('Comedy')).slice(0, 12);
+
+      const payload = setCached('catalog:home', {
+        featured,
+        trending,
+        collections: [
+          { id: 'trending', title: 'الأعلى تقييماً', items: trending.slice(0, 12) },
+          { id: 'scifi', title: 'خيال علمي وإثارة', items: scifi },
+          { id: 'drama', title: 'دراما مختارة', items: drama },
+          { id: 'comedy', title: 'كوميديا', items: comedy },
+        ],
+      });
+
+      res.json({ ...payload, bridge_connected: bridgeHealthy });
+    } catch (err) {
+      res.status(502).json({ error: err instanceof Error ? err.message : 'Catalog error' });
+    }
+  });
+
+  app.get('/api/search', async (req: Request, res: Response) => {
+    const q = String(req.query.q || '').trim();
+    if (!q) return res.json({ query: '', results: [] });
+
+    const cached = getCached<any[]>(`search:${q.toLowerCase()}`);
+    if (cached) {
+      return res.json({ query: q, results: cached });
+    }
+
+    const [tvmazeRes, movieboxRes] = await Promise.allSettled([
+      fetch(`${TVMAZE_BASE}/search/shows?q=${encodeURIComponent(q)}`).then((r) => (r.ok ? r.json() : [])),
+      searchMoviebox(DEFAULT_MOVIEBOX_URL, q),
+    ]);
+
+    const tvmazeList: any[] =
+      tvmazeRes.status === 'fulfilled' && Array.isArray(tvmazeRes.value)
+        ? tvmazeRes.value.slice(0, 12).map((entry: any) => normalizeShow(entry.show)).filter((x: any) => x)
+        : [];
+    const mbList: any[] = movieboxRes.status === 'fulfilled' ? movieboxRes.value : [];
+
+    const byTitle = new Map<string, any>();
+    for (const s of tvmazeList) {
+      byTitle.set(s.title.toLowerCase(), s);
+    }
+
+    const movies: any[] = [];
+    const extraSeries: any[] = [];
+
+    for (const mb of mbList) {
+      if (!mb) continue;
+      const key = String(mb.title || '').toLowerCase();
+      if (mb.media_type === 'series' && byTitle.has(key)) {
+        byTitle.get(key).subject_id = mb.subject_id;
+      } else if (mb.media_type === 'movie') {
+        movies.push(mb);
+      } else {
+        extraSeries.push(mb);
+      }
+    }
+
+    const combined = [...tvmazeList, ...movies, ...extraSeries].slice(0, 24);
+    setCached(`search:${q.toLowerCase()}`, combined);
+    res.json({ query: q, results: combined });
+  });
+
+  app.get('/api/show/:id', async (req: Request, res: Response) => {
+    const showId = Number(req.params.id);
+    if (!Number.isInteger(showId) || showId <= 0) {
+      return res.status(400).json({ error: 'Invalid show ID' });
+    }
+
+    const cached = getCached<Record<string, unknown>>(`show:${showId}`);
+    if (cached) return res.json(cached);
+
+    try {
+      const resp = await fetch(`${TVMAZE_BASE}/shows/${showId}?embed[]=seasons&embed[]=episodes&embed[]=cast`);
+      if (!resp.ok) return res.status(404).json({ error: 'Show not found' });
+      const raw = await resp.json();
+      const normalized = normalizeShow(raw);
+      const embedded = raw._embedded || {};
+
+      const seasons = (embedded.seasons || []).map((s: any) => ({
+        id: s.id,
+        number: s.number || 1,
+        name: s.name || `Season ${s.number || 1}`,
+        episodeOrder: s.episodeOrder || null,
+        premiereDate: s.premiereDate || null,
+        poster: s.image?.original || normalized.poster,
+        summary: stripHtml(s.summary),
+      }));
+
+      const episodes = (embedded.episodes || [])
+        .filter((ep: any) => (ep.season ?? 0) > 0)
+        .map(normalizeEpisode);
+
+      const cast = (embedded.cast || []).slice(0, 12).map((c: any) => ({
+        name: c.person?.name || '',
+        character: c.character?.name || '',
+        photo: c.person?.image?.medium || null,
+      }));
+
+      const payload = setCached(`show:${showId}`, { ...normalized, seasons, episodes, cast });
+      res.json(payload);
+    } catch (err) {
+      res.status(502).json({ error: err instanceof Error ? err.message : 'Show details error' });
+    }
+  });
+
+  app.get('/api/resolve', async (req: Request, res: Response) => {
+    const title = String(req.query.title || '').trim();
+    const mediaType = String(req.query.media_type || 'series');
+    const year = req.query.year ? String(req.query.year) : null;
+    const subjectIdParam = req.query.subject_id ? String(req.query.subject_id) : null;
+    const season = req.query.season ? Number(req.query.season) : null;
+    const episode = req.query.episode ? Number(req.query.episode) : null;
+
+    if (!title) {
+      return res.status(400).json({ error: 'Title is required' });
+    }
+
+    const healthy = await checkMovieboxHealthy(DEFAULT_MOVIEBOX_URL);
+    if (!healthy) {
+      return res.json({
+        ready: false,
+        bridge_connected: false,
+        reason: 'moviebox_offline',
+        moviebox_url: DEFAULT_MOVIEBOX_URL,
+        subject_id: subjectIdParam,
+        streams: [],
+        captions: [],
+      });
+    }
+
+    let resolvedSubjectId = subjectIdParam;
+    if (!resolvedSubjectId) {
+      const candidates = await searchMoviebox(DEFAULT_MOVIEBOX_URL, title);
+      if (candidates.length === 0) {
+        return res.json({
+          ready: false,
+          bridge_connected: true,
+          reason: 'not_found_on_moviebox',
+          moviebox_url: DEFAULT_MOVIEBOX_URL,
+          subject_id: null,
+          streams: [],
+          captions: [],
+        });
+      }
+      const target = normalizeTitle(title);
+      candidates.sort((a: any, b: any) => {
+        const scoreItem = (item: any) => {
+          let score = 0;
+          const ct = normalizeTitle(item.title || '');
+          if (ct === target) score += 10;
+          else if (ct.includes(target) || target.includes(ct)) score += 5;
+          if (year && item.year === year) score += 4;
+          if (item.media_type === mediaType) score += 2;
+          return score;
+        };
+        return scoreItem(b) - scoreItem(a);
+      });
+      resolvedSubjectId = candidates[0]?.subject_id ?? null;
+    }
+
+    if (!resolvedSubjectId) {
+      return res.json({
+        ready: false,
+        bridge_connected: true,
+        reason: 'not_found_on_moviebox',
+        moviebox_url: DEFAULT_MOVIEBOX_URL,
+        subject_id: null,
+        streams: [],
+        captions: [],
+      });
+    }
+
+    const qs =
+      mediaType === 'series' && season && episode ? `?se=${season}&ep=${episode}` : '';
+
+    const [streamRes, captionsRes] = await Promise.allSettled([
+      fetch(`${DEFAULT_MOVIEBOX_URL}/api/stream/${encodeURIComponent(resolvedSubjectId)}${qs}`).then((r) =>
+        r.ok ? r.json() : null
+      ),
+      fetch(`${DEFAULT_MOVIEBOX_URL}/api/stream/${encodeURIComponent(resolvedSubjectId)}/captions${qs}`).then((r) =>
+        r.ok ? r.json() : null
+      ),
+    ]);
+
+    const streams: any[] = [];
+    if (streamRes.status === 'fulfilled' && streamRes.value) {
+      const payload = streamRes.value;
+      const rawList = Array.isArray(payload)
+        ? payload
+        : payload.streams || payload.sources || payload.downloads || payload.data || (payload.url ? [payload] : []);
+      const defaultHeaders = !Array.isArray(payload) && payload.headers ? payload.headers : {};
+
+      for (const entry of rawList) {
+        const url = entry?.url || entry?.src || entry?.stream_url;
+        if (!url) continue;
+        const headers = entry.headers || defaultHeaders || {};
+        const params = new URLSearchParams({ url });
+        if (headers.Referer) params.set('referer', headers.Referer);
+        if (headers.Cookie) params.set('cookie', headers.Cookie);
+
+        const quality = String(entry.resolution || entry.quality || entry.label || 'Auto');
+        const fmt = String(entry.format || entry.type || '').toLowerCase();
+        const isHls = url.toLowerCase().includes('.m3u8') || fmt.includes('hls') || fmt.includes('mpegurl');
+
+        streams.push({
+          quality,
+          format: isHls ? 'hls' : 'mp4',
+          raw_url: url,
+          proxy_url: `/api/proxy/stream?${params.toString()}`,
+          size: entry.size || null,
+        });
+      }
+    }
+
+    const captions: any[] = [];
+    if (captionsRes.status === 'fulfilled' && captionsRes.value) {
+      const payload = captionsRes.value;
+      const rawList = Array.isArray(payload)
+        ? payload
+        : payload.captions || payload.subtitles || payload.data || [];
+
+      for (const entry of rawList) {
+        const url = entry?.url || entry?.src;
+        if (!url) continue;
+        const lang = String(entry.lan || entry.lang || entry.srclang || 'en');
+        const label = String(entry.lanName || entry.label || entry.language || lang.toUpperCase());
+        captions.push({
+          lang,
+          label,
+          raw_url: url,
+          proxy_url: `/api/proxy/subtitle?${new URLSearchParams({ url }).toString()}`,
+          default: lang.toLowerCase().startsWith('ar'),
+        });
+      }
+    }
+
+    res.json({
+      ready: streams.length > 0,
+      bridge_connected: true,
+      reason: streams.length > 0 ? 'ok' : 'no_streams_returned',
+      moviebox_url: DEFAULT_MOVIEBOX_URL,
+      subject_id: resolvedSubjectId,
+      streams,
+      captions,
+    });
+  });
+
+  app.get('/api/proxy/subtitle', async (req: Request, res: Response) => {
+    const rawUrl = String(req.query.url || '');
+    if (!rawUrl) return res.status(400).json({ error: 'Missing url parameter' });
+
+    try {
+      const safeUrl = await validateExternalUrl(rawUrl);
+      const upstream = await fetch(safeUrl.toString(), {
+        headers: { 'User-Agent': 'CineGlass/1.0' },
+      });
+      if (!upstream.ok) {
+        return res.status(502).json({ error: `Upstream subtitle returned ${upstream.status}` });
+      }
+      const bytes = await upstream.arrayBuffer();
+      const vtt = convertSrtToVtt(bytes);
+      res.setHeader('Content-Type', 'text/vtt; charset=utf-8');
+      res.setHeader('Access-Control-Allow-Origin', '*');
+      res.setHeader('Cache-Control', 'public, max-age=3600');
+      res.send(vtt);
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Subtitle proxy failed' });
+    }
+  });
+
+  app.get('/api/proxy/stream', async (req: Request, res: Response) => {
+    const rawUrl = String(req.query.url || '');
+    const referer = req.query.referer ? String(req.query.referer) : undefined;
+    const cookie = req.query.cookie ? String(req.query.cookie) : undefined;
+    if (!rawUrl) return res.status(400).json({ error: 'Missing url parameter' });
+
+    try {
+      const safeUrl = await validateExternalUrl(rawUrl);
+      const headers: Record<string, string> = {
+        'User-Agent': 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 Chrome/128.0.0.0 Safari/537.36',
+      };
+      if (referer) headers.Referer = referer;
+      if (cookie) headers.Cookie = cookie;
+      if (req.headers.range) headers.Range = req.headers.range;
+
+      const upstream = await fetch(safeUrl.toString(), { headers });
+      const contentType = (upstream.headers.get('content-type') || 'application/octet-stream').toLowerCase();
+      const isHls = safeUrl.pathname.toLowerCase().includes('.m3u8') || contentType.includes('mpegurl');
+
+      res.setHeader('Access-Control-Allow-Origin', '*');
+
+      if (isHls) {
+        const text = await upstream.text();
+        const rewritten = rewriteM3u8Manifest(text, upstream.url || safeUrl.toString(), referer, cookie);
+        res.status(upstream.status);
+        res.setHeader('Content-Type', 'application/vnd.apple.mpegurl');
+        return res.send(rewritten);
+      }
+
+      res.status(upstream.status);
+      res.setHeader('Accept-Ranges', 'bytes');
+      const ct = upstream.headers.get('content-type');
+      const cl = upstream.headers.get('content-length');
+      const cr = upstream.headers.get('content-range');
+      if (ct) res.setHeader('Content-Type', ct);
+      if (cl) res.setHeader('Content-Length', cl);
+      if (cr) res.setHeader('Content-Range', cr);
+
+      if (!upstream.body) {
+        return res.end();
+      }
+      const nodeStream = Readable.fromWeb(upstream.body as any);
+      nodeStream.on('error', () => {
+        if (!res.headersSent) res.status(502);
+        res.end();
+      });
+      nodeStream.pipe(res);
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Stream proxy failed' });
+    }
+  });
+
+  if (process.env.NODE_ENV !== 'production') {
+    const { createServer: createViteServer } = await import('vite');
+    const vite = await createViteServer({
+      server: { middlewareMode: true },
+      appType: 'spa',
+    });
+    app.use(vite.middlewares);
+  } else {
+    const distDir = path.resolve(__dirname, 'dist');
+    app.use(express.static(distDir));
+    app.get('*', (_req: Request, res: Response) => {
+      res.sendFile(path.join(distDir, 'index.html'));
+    });
+  }
+
+  app.listen(PORT, '0.0.0.0', () => {
+    console.log(`CineGlass preview running at http://127.0.0.1:${PORT}`);
+  });
+}
+
+startServer();
