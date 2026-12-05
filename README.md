@@ -34,7 +34,7 @@
 يعمل المثبت تلقائياً على **macOS** و **Linux**، ويفحص المتطلبات (`git`, `python3`, `venv`)، ويثبت **CineGlass** و **`walterwhite-69/Moviebox-API`** داخل بيئات معزولة (`~/.cineglass/`):
 
 ```bash
-curl -sSL https://raw.githubusercontent.com/cineglass-app/CineGlass/main/install.sh | bash
+curl -sSL https://raw.githubusercontent.com/alyoxx/CineGlass/main/install.sh | bash
 ```
 
 ---

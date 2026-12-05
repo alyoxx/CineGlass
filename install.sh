@@ -2,9 +2,9 @@
 set -euo pipefail
 
 # CineGlass One-Line Installer
-# Usage: curl -sSL https://raw.githubusercontent.com/<OWNER>/CineGlass/main/install.sh | bash
+# Usage: curl -sSL https://raw.githubusercontent.com/alyoxx/CineGlass/main/install.sh | bash
 
-CINEGLASS_REPO="${CINEGLASS_REPO:-https://github.com/cineglass-app/CineGlass.git}"
+CINEGLASS_REPO="${CINEGLASS_REPO:-https://github.com/alyoxx/CineGlass.git}"
 MOVIEBOX_REPO="https://github.com/walterwhite-69/Moviebox-API.git"
 
 INSTALL_ROOT="${HOME}/.cineglass"

@@ -6,7 +6,7 @@ interface LocalSetupViewProps {
 }
 
 const INSTALL_CMD =
-  'curl -sSL https://raw.githubusercontent.com/cineglass-app/CineGlass/main/install.sh | bash';
+  'curl -sSL https://raw.githubusercontent.com/alyoxx/CineGlass/main/install.sh | bash';
 
 const RUN_CMD = 'cineglass';
 
