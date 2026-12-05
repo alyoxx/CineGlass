@@ -49,12 +49,26 @@ function stripHtml(raw: string | null | undefined): string {
     .trim();
 }
 
-function normalizeShow(show: Record<string, any>) {
+function extractBackgroundFromImages(images: any): string | null {
+  if (!Array.isArray(images)) return null;
+  const bgs = images.filter((img) => img && img.type === 'background');
+  if (bgs.length === 0) return null;
+  bgs.sort((a, b) => (b.main ? 1 : 0) - (a.main ? 1 : 0));
+  for (const bg of bgs) {
+    const url = bg.resolutions?.original?.url || bg.resolutions?.medium?.url;
+    if (url) return url;
+  }
+  return null;
+}
+
+function normalizeShow(show: Record<string, any>, backdropUrl?: string | null) {
   const image = show.image || {};
   const rating = show.rating?.average ?? null;
   const network = show.network?.name || show.webChannel?.name || null;
   const premiered = String(show.premiered || '');
   const year = premiered.length >= 4 ? premiered.slice(0, 4) : null;
+  const embeddedBg = extractBackgroundFromImages(show._embedded?.images);
+  const resolvedBg = backdropUrl || embeddedBg;
 
   return {
     id: `tvmaze:${show.id}`,
@@ -72,7 +86,7 @@ function normalizeShow(show: Record<string, any>) {
     network,
     poster: image.original || image.medium || null,
     poster_medium: image.medium || image.original || null,
-    banner: image.original || image.medium || null,
+    banner: resolvedBg || image.original || image.medium || null,
     summary: stripHtml(show.summary),
     source: 'tvmaze',
   };
@@ -85,6 +99,9 @@ function normalizeAniListMedia(m: Record<string, any>) {
   const romaji = titles.romaji || primaryTitle;
   const avgScore = m.averageScore;
   const rating = typeof avgScore === 'number' && avgScore > 0 ? Number((avgScore / 10).toFixed(1)) : null;
+  const epThumb = Array.isArray(m.streamingEpisodes)
+    ? m.streamingEpisodes.find((ep: any) => ep?.thumbnail)?.thumbnail
+    : null;
 
   return {
     id: `anilist:${m.id}`,
@@ -102,7 +119,7 @@ function normalizeAniListMedia(m: Record<string, any>) {
     episodes_count: m.episodes || null,
     poster: cover.extraLarge || cover.large || null,
     poster_medium: cover.large || cover.extraLarge || null,
-    banner: m.bannerImage || cover.extraLarge || null,
+    banner: m.bannerImage || epThumb || cover.extraLarge || null,
     summary: stripHtml(m.description),
     source: 'anilist',
   };
@@ -123,6 +140,24 @@ function normalizeEpisode(ep: Record<string, any>) {
   };
 }
 
+async function fetchShowBackdrop(tvmazeId: number): Promise<string | null> {
+  const cacheKey = `tvmaze:bg:${tvmazeId}`;
+  const cached = getCached<string>(cacheKey);
+  if (cached !== null) return cached || null;
+  try {
+    const resp = await fetch(`${TVMAZE_BASE}/shows/${tvmazeId}/images`);
+    if (!resp.ok) {
+      setCached(cacheKey, '');
+      return null;
+    }
+    const bg = extractBackgroundFromImages(await resp.json());
+    setCached(cacheKey, bg || '');
+    return bg;
+  } catch {
+    return null;
+  }
+}
+
 async function queryAniList(query: string, variables: Record<string, unknown> = {}) {
   const resp = await fetch(ANILIST_URL, {
     method: 'POST',
@@ -134,55 +169,52 @@ async function queryAniList(query: string, variables: Record<string, unknown> = 
   return json.data || {};
 }
 
+const ANILIST_MEDIA_FIELDS = `
+      id
+      title { romaji english native }
+      coverImage { extraLarge large }
+      bannerImage
+      averageScore
+      episodes
+      seasonYear
+      duration
+      genres
+      status
+      description(asHtml: false)
+      streamingEpisodes {
+        thumbnail
+      }
+`;
+
 const ANILIST_CATALOG_QUERY = `
 query AnimeCatalog {
-  trending: Page(page: 1, perPage: 16) {
+  trending: Page(page: 1, perPage: 24) {
     media(type: ANIME, sort: [TRENDING_DESC, POPULARITY_DESC], isAdult: false) {
-      id
-      title { romaji english native }
-      coverImage { extraLarge large }
-      bannerImage
-      averageScore
-      episodes
-      seasonYear
-      duration
-      genres
-      status
-      description(asHtml: false)
+      ${ANILIST_MEDIA_FIELDS}
     }
   }
-  topRated: Page(page: 1, perPage: 12) {
+  topRated: Page(page: 1, perPage: 24) {
     media(type: ANIME, sort: [SCORE_DESC], isAdult: false) {
-      id
-      title { romaji english native }
-      coverImage { extraLarge large }
-      bannerImage
-      averageScore
-      episodes
-      seasonYear
-      duration
-      genres
-      status
-      description(asHtml: false)
+      ${ANILIST_MEDIA_FIELDS}
+    }
+  }
+  action: Page(page: 1, perPage: 20) {
+    media(type: ANIME, genre_in: ["Action"], sort: [POPULARITY_DESC], isAdult: false) {
+      ${ANILIST_MEDIA_FIELDS}
+    }
+  }
+  fantasy: Page(page: 1, perPage: 20) {
+    media(type: ANIME, genre_in: ["Fantasy", "Sci-Fi"], sort: [POPULARITY_DESC], isAdult: false) {
+      ${ANILIST_MEDIA_FIELDS}
     }
   }
 }`;
 
 const ANILIST_SEARCH_QUERY = `
 query AnimeSearch($search: String!) {
-  Page(page: 1, perPage: 16) {
+  Page(page: 1, perPage: 20) {
     media(type: ANIME, search: $search, sort: [POPULARITY_DESC], isAdult: false) {
-      id
-      title { romaji english native }
-      coverImage { extraLarge large }
-      bannerImage
-      averageScore
-      episodes
-      seasonYear
-      duration
-      genres
-      status
-      description(asHtml: false)
+      ${ANILIST_MEDIA_FIELDS}
     }
   }
 }`;
@@ -221,17 +253,21 @@ query AnimeDetail($id: Int!) {
 }`;
 
 async function getAnimeCatalogData() {
-  const cached = getCached<any>('anime:catalog');
+  const cached = getCached<any>('anime:catalog:v2');
   if (cached) return cached;
   const data = await queryAniList(ANILIST_CATALOG_QUERY);
   const trending = (data.trending?.media || []).map(normalizeAniListMedia);
   const topRated = (data.topRated?.media || []).map(normalizeAniListMedia);
-  return setCached('anime:catalog', {
+  const action = (data.action?.media || []).map(normalizeAniListMedia);
+  const fantasy = (data.fantasy?.media || []).map(normalizeAniListMedia);
+  return setCached('anime:catalog:v2', {
     trending,
     top_rated: topRated,
     collections: [
-      { id: 'anime-trending', title: 'أنمي رائج الآن', items: trending.slice(0, 12) },
-      { id: 'anime-top', title: 'أعلى تقييمات الأنمي', items: topRated.slice(0, 12) },
+      { id: 'anime-trending', title: 'أنمي رائج الآن', items: trending.slice(0, 20) },
+      { id: 'anime-top', title: 'أعلى تقييمات الأنمي', items: topRated.slice(0, 20) },
+      { id: 'anime-action', title: 'أنمي أكشن وقتال', items: action.slice(0, 20) },
+      { id: 'anime-fantasy', title: 'خيال علمي وفانتازيا', items: fantasy.slice(0, 20) },
     ],
   });
 }
@@ -380,49 +416,91 @@ async function checkMovieboxHealthy(baseUrl: string): Promise<boolean> {
   }
 }
 
-async function searchMoviebox(baseUrl: string, query: string) {
-  try {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 4500);
-    const resp = await fetch(`${baseUrl}/search?q=${encodeURIComponent(query)}`, { signal: controller.signal });
-    clearTimeout(timer);
-    if (!resp.ok) return [];
-    const data = await resp.json();
-    const rawItems: any[] = Array.isArray(data)
-      ? data
-      : data?.results || data?.items || data?.data || [];
-
-    return rawItems
-      .map((item) => {
-        const subjectId = String(item.subject_id || item.subjectId || item.id || '');
-        if (!subjectId) return null;
-        const rawType = String(item.subjectType || item.type || '').toLowerCase();
-        const isSeries = ['2', 'tv', 'series', 'show'].includes(rawType);
-        const poster = item.poster || item.cover?.url || item.image || null;
-        const release = String(item.releaseDate || item.year || '');
-        const ratingNum = Number(item.imdbRatingValue || item.rating);
-
-        return {
-          id: `moviebox:${subjectId}`,
-          subject_id: subjectId,
-          tvmaze_id: null as number | null,
-          anilist_id: null as number | null,
-          title: item.title || item.name || 'Untitled',
-          media_type: isSeries ? 'series' : 'movie',
-          year: release.length >= 4 ? release.slice(0, 4) : null,
-          rating: Number.isFinite(ratingNum) && ratingNum > 0 ? ratingNum : null,
-          genres: Array.isArray(item.genre) ? item.genre : [],
-          poster,
-          poster_medium: poster,
-          banner: poster,
-          summary: item.description || item.overview || '',
-          source: 'moviebox',
-        };
-      })
-      .filter(Boolean);
-  } catch {
-    return [];
+function extractMovieboxImageUrl(val: any): string | null {
+  if (typeof val === 'string' && (val.startsWith('http://') || val.startsWith('https://') || val.startsWith('//'))) {
+    return val.startsWith('//') ? `https:${val}` : val;
   }
+  if (val && typeof val === 'object') {
+    for (const key of ['url', 'src', 'original', 'large', 'medium', 'image']) {
+      if (typeof val[key] === 'string' && val[key].trim()) {
+        const s = val[key].trim();
+        return s.startsWith('//') ? `https:${s}` : s;
+      }
+    }
+  }
+  return null;
+}
+
+function normalizeMovieboxEntry(item: any) {
+  const subjectId = String(item?.subject_id || item?.subjectId || item?.id || '').trim();
+  if (!subjectId) return null;
+  const rawType = String(item.subjectType || item.type || '').toLowerCase();
+  const isSeries = ['2', 'tv', 'series', 'show'].includes(rawType);
+  const poster =
+    extractMovieboxImageUrl(item.poster) ||
+    extractMovieboxImageUrl(item.cover) ||
+    extractMovieboxImageUrl(item.posterUrl) ||
+    extractMovieboxImageUrl(item.poster_url) ||
+    extractMovieboxImageUrl(item.image) ||
+    extractMovieboxImageUrl(item.thumbnail);
+  const banner =
+    extractMovieboxImageUrl(item.backdrop) ||
+    extractMovieboxImageUrl(item.banner) ||
+    extractMovieboxImageUrl(item.stills) ||
+    poster;
+  const release = String(item.releaseDate || item.year || '');
+  const yearMatch = release.match(/(19|20)\d{2}/);
+  const ratingNum = Number(item.imdbRatingValue || item.imdb_rating || item.rating || item.score);
+  const rawGenre = item.genres || item.genre || item.category;
+  const genres = Array.isArray(rawGenre)
+    ? rawGenre
+    : typeof rawGenre === 'string'
+      ? rawGenre.split(/[,/|]+/).map((s: string) => s.trim()).filter(Boolean).slice(0, 5)
+      : [];
+
+  return {
+    id: `moviebox:${subjectId}`,
+    subject_id: subjectId,
+    tvmaze_id: null as number | null,
+    anilist_id: null as number | null,
+    title: item.title || item.name || 'Untitled',
+    media_type: isSeries ? 'series' : 'movie',
+    year: yearMatch ? yearMatch[0] : release.length >= 4 ? release.slice(0, 4) : null,
+    rating: Number.isFinite(ratingNum) && ratingNum > 0 ? Number(ratingNum.toFixed(1)) : null,
+    genres,
+    network: item.countryName || item.country || null,
+    poster,
+    poster_medium: poster,
+    banner,
+    summary: stripHtml(item.description || item.overview || item.synopsis || item.plot || item.intro || ''),
+    source: 'moviebox',
+  };
+}
+
+async function searchMoviebox(baseUrl: string, query: string) {
+  for (const pathPart of ['/search', '/api/search']) {
+    try {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 5000);
+      const resp = await fetch(`${baseUrl}${pathPart}?q=${encodeURIComponent(query)}&page=1`, {
+        signal: controller.signal,
+      });
+      clearTimeout(timer);
+      if (!resp.ok) continue;
+      const data = await resp.json();
+      const rawItems: any[] = Array.isArray(data)
+        ? data
+        : data?.results || data?.items || data?.subjectList || data?.data?.items || data?.data?.subjectList || (Array.isArray(data?.data) ? data.data : []);
+      const normalized = rawItems.map(normalizeMovieboxEntry).filter(Boolean);
+      for (const entry of normalized) {
+        if (entry) setCached(`mb:item:${entry.subject_id}`, entry);
+      }
+      return normalized;
+    } catch {
+      continue;
+    }
+  }
+  return [];
 }
 
 async function startServer() {
@@ -440,31 +518,140 @@ async function startServer() {
     });
   });
 
+  app.get('/api/tunnel/status', (_req: Request, res: Response) => {
+    res.json({
+      active: false,
+      status: 'idle',
+      url: null,
+      error: null,
+      cloudflared_available: false,
+    });
+  });
+
+  app.post('/api/tunnel/start', (_req: Request, res: Response) => {
+    res.json({
+      active: false,
+      status: 'error',
+      url: null,
+      error: 'تعمل ميزة Cloudflare Tunnel عند تشغيل الخادم المحلي (cineglass) على المنفذ 8000.',
+      cloudflared_available: false,
+    });
+  });
+
+  app.post('/api/tunnel/stop', (_req: Request, res: Response) => {
+    res.json({
+      active: false,
+      status: 'idle',
+      url: null,
+      error: null,
+      cloudflared_available: false,
+    });
+  });
+
+  app.get('/api/movie/:subjectId', async (req: Request, res: Response) => {
+    const subjectId = String(req.params.subjectId || '').trim();
+    const base = getCached<any>(`mb:item:${subjectId}`) || {
+      id: `moviebox:${subjectId}`,
+      subject_id: subjectId,
+      tvmaze_id: null,
+      anilist_id: null,
+      title: 'Movie',
+      media_type: 'movie',
+      year: null,
+      rating: null,
+      genres: [],
+      poster: null,
+      poster_medium: null,
+      banner: null,
+      summary: '',
+      source: 'moviebox',
+    };
+    for (const pathPart of ['/detail/', '/api/detail/']) {
+      try {
+        const r = await fetch(`${DEFAULT_MOVIEBOX_URL}${pathPart}${encodeURIComponent(subjectId)}`);
+        if (!r.ok) continue;
+        const raw = await r.json();
+        const inner = raw?.subject || raw?.data || raw;
+        const parsed = normalizeMovieboxEntry({ ...inner, subject_id: subjectId });
+        return res.json({
+          ...base,
+          ...(parsed || {}),
+          seasons: [],
+          episodes: [],
+          cast: [],
+        });
+      } catch {
+        continue;
+      }
+    }
+    res.json({ ...base, seasons: [], episodes: [], cast: [] });
+  });
+
+  app.get('/api/movies/popular', async (_req: Request, res: Response) => {
+    try {
+      const results = await searchMoviebox(DEFAULT_MOVIEBOX_URL, '2024');
+      res.json({ results: results.filter((m: any) => m.media_type === 'movie').slice(0, 20) });
+    } catch {
+      res.json({ results: [] });
+    }
+  });
+
   app.get('/api/catalog', async (_req: Request, res: Response) => {
     try {
       const [tvResult, animeResult, bridgeHealthy] = await Promise.all([
         (async () => {
-          const cached = getCached<any>('tvmaze:catalog');
+          const cached = getCached<any>('tvmaze:catalog:v2');
           if (cached) return cached;
-          const resp = await fetch(`${TVMAZE_BASE}/shows?page=0`);
-          if (!resp.ok) return { featured: null, trending: [], collections: [] };
-          const rawShows: any[] = await resp.json();
-          const withImages = rawShows
-            .filter((s) => s && s.image?.original)
-            .map(normalizeShow)
-            .sort((a, b) => (b.rating ?? 0) - (a.rating ?? 0));
+          const pageResps = await Promise.allSettled([
+            fetch(`${TVMAZE_BASE}/shows?page=0`).then((r) => (r.ok ? r.json() : [])),
+            fetch(`${TVMAZE_BASE}/shows?page=1`).then((r) => (r.ok ? r.json() : [])),
+          ]);
+          const rawShows: any[] = [];
+          for (const pr of pageResps) {
+            if (pr.status === 'fulfilled' && Array.isArray(pr.value)) {
+              rawShows.push(...pr.value);
+            }
+          }
+          const seen = new Set<number>();
+          const withImages: any[] = [];
+          for (const s of rawShows) {
+            if (!s || !s.image?.original || seen.has(s.id)) continue;
+            seen.add(s.id);
+            withImages.push(normalizeShow(s));
+          }
+          withImages.sort((a, b) => (b.rating ?? 0) - (a.rating ?? 0));
+
+          await Promise.allSettled(
+            withImages.slice(0, 24).map(async (item) => {
+              if (!item.tvmaze_id) return;
+              const bg = await fetchShowBackdrop(item.tvmaze_id);
+              if (bg) item.banner = bg;
+            })
+          );
+
           const featured = withImages[0] ?? null;
-          const trending = withImages.slice(0, 18);
-          const scifi = withImages.filter((s) => s.genres.includes('Science-Fiction') || s.genres.includes('Thriller')).slice(0, 12);
-          const drama = withImages.filter((s) => s.genres.includes('Drama')).slice(0, 12);
-          const comedy = withImages.filter((s) => s.genres.includes('Comedy')).slice(0, 12);
-          return setCached('tvmaze:catalog', {
+          const trending = withImages.slice(0, 36);
+          const scifi = withImages
+            .filter((s) => s.genres.includes('Science-Fiction') || s.genres.includes('Thriller'))
+            .slice(0, 20);
+          const drama = withImages.filter((s) => s.genres.includes('Drama')).slice(0, 20);
+          const crime = withImages
+            .filter((s) => s.genres.includes('Crime') || s.genres.includes('Mystery'))
+            .slice(0, 20);
+          const action = withImages
+            .filter((s) => s.genres.includes('Action') || s.genres.includes('Adventure'))
+            .slice(0, 20);
+          const comedy = withImages.filter((s) => s.genres.includes('Comedy')).slice(0, 20);
+
+          return setCached('tvmaze:catalog:v2', {
             featured,
             trending,
             collections: [
-              { id: 'trending', title: 'الأعلى تقييماً', items: trending.slice(0, 12) },
+              { id: 'trending', title: 'الأعلى تقييماً', items: trending.slice(0, 20) },
               { id: 'scifi', title: 'خيال علمي وإثارة', items: scifi },
               { id: 'drama', title: 'دراما مختارة', items: drama },
+              { id: 'crime', title: 'جريمة وغموض', items: crime },
+              { id: 'action', title: 'أكشن ومغامرة', items: action },
               { id: 'comedy', title: 'كوميديا', items: comedy },
             ],
           });
@@ -484,6 +671,9 @@ async function startServer() {
       const collections = [...(tvResult.collections || [])];
       if (animeResult.collections?.[0]) {
         collections.splice(1, 0, animeResult.collections[0]);
+      }
+      if (animeResult.collections?.[1]) {
+        collections.splice(Math.min(4, collections.length), 0, animeResult.collections[1]);
       }
 
       res.json({
@@ -621,7 +811,13 @@ async function startServer() {
       }
     }
 
-    const combined = [...animeList.slice(0, 6), ...tvmazeList, ...movies, ...extraSeries].slice(0, 24);
+    const combined = [
+      ...movies.slice(0, 8),
+      ...animeList.slice(0, 8),
+      ...tvmazeList,
+      ...movies.slice(8),
+      ...extraSeries,
+    ].slice(0, 32);
     setCached(`search:${q.toLowerCase()}`, combined);
     res.json({ query: q, results: combined });
   });
@@ -636,7 +832,9 @@ async function startServer() {
     if (cached) return res.json(cached);
 
     try {
-      const resp = await fetch(`${TVMAZE_BASE}/shows/${showId}?embed[]=seasons&embed[]=episodes&embed[]=cast`);
+      const resp = await fetch(
+        `${TVMAZE_BASE}/shows/${showId}?embed[]=seasons&embed[]=episodes&embed[]=cast&embed[]=images`
+      );
       if (!resp.ok) return res.status(404).json({ error: 'Show not found' });
       const raw = await resp.json();
       const normalized = normalizeShow(raw);

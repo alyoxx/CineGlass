@@ -1,7 +1,8 @@
-"""TVmaze API metadata service (keyless, pooled async client, bounded TTL cache)."""
+"""TVmaze API metadata service (keyless, pooled async client, bounded TTL cache, real backdrops)."""
 
 from __future__ import annotations
 
+import asyncio
 import html
 import re
 from typing import Any, Optional
@@ -21,12 +22,31 @@ def strip_html(raw: Optional[str]) -> str:
     return html.unescape(cleaned).strip()
 
 
-def _normalize_show(show: dict[str, Any]) -> dict[str, Any]:
+def _extract_background_from_images(images: Any) -> Optional[str]:
+    if not isinstance(images, list):
+        return None
+    backgrounds = [img for img in images if isinstance(img, dict) and img.get("type") == "background"]
+    if not backgrounds:
+        return None
+    # Prefer main background if marked, otherwise first high-res background
+    backgrounds.sort(key=lambda i: (1 if i.get("main") else 0), reverse=True)
+    for bg in backgrounds:
+        resolutions = bg.get("resolutions") or {}
+        original = (resolutions.get("original") or {}).get("url")
+        medium = (resolutions.get("medium") or {}).get("url")
+        if original or medium:
+            return original or medium
+    return None
+
+
+def _normalize_show(show: dict[str, Any], backdrop_url: Optional[str] = None) -> dict[str, Any]:
     image = show.get("image") or {}
     rating = (show.get("rating") or {}).get("average")
     network = show.get("network") or show.get("webChannel") or {}
     premiered = show.get("premiered") or ""
     year = premiered[:4] if len(premiered) >= 4 else None
+    embedded_images = (show.get("_embedded") or {}).get("images")
+    resolved_bg = backdrop_url or _extract_background_from_images(embedded_images)
 
     return {
         "id": f"tvmaze:{show.get('id')}",
@@ -44,7 +64,7 @@ def _normalize_show(show: dict[str, Any]) -> dict[str, Any]:
         "network": network.get("name"),
         "poster": image.get("original") or image.get("medium"),
         "poster_medium": image.get("medium") or image.get("original"),
-        "banner": image.get("original") or image.get("medium"),
+        "banner": resolved_bg or image.get("original") or image.get("medium"),
         "summary": strip_html(show.get("summary")),
         "source": "tvmaze",
     }
@@ -69,14 +89,41 @@ def _normalize_episode(ep: dict[str, Any]) -> dict[str, Any]:
 class TVmazeMetadataService:
     """Asynchronous client for TVmaze API backed by shared connection pool & TTL cache."""
 
-    def __init__(self, ttl_seconds: int = 600) -> None:
-        self._cache = TTLCache(max_entries=320, default_ttl=ttl_seconds)
+    def __init__(self, ttl_seconds: int = 900) -> None:
+        self._cache = TTLCache(max_entries=640, default_ttl=ttl_seconds)
 
     async def close(self) -> None:
-        # Shared pool closed centrally in app lifespan
         return None
 
-    async def search_shows(self, query: str, limit: int = 12) -> list[dict[str, Any]]:
+    async def _fetch_show_backdrop(self, tvmaze_id: int) -> Optional[str]:
+        cache_key = f"tvmaze:bg:{tvmaze_id}"
+        cached = self._cache.get(cache_key)
+        if cached is not None:
+            return cached or None
+
+        client = get_http_client()
+        try:
+            resp = await client.get(f"{TVMAZE_BASE}/shows/{tvmaze_id}/images", timeout=6.0)
+            if resp.status_code != 200:
+                self._cache.set(cache_key, "")
+                return None
+            bg = _extract_background_from_images(resp.json())
+            self._cache.set(cache_key, bg or "")
+            return bg
+        except Exception:
+            return None
+
+    async def _enrich_backdrops(self, items: list[dict[str, Any]], limit: int = 30) -> None:
+        targets = [item for item in items[:limit] if item.get("tvmaze_id")]
+        if not targets:
+            return
+        tasks = [self._fetch_show_backdrop(int(item["tvmaze_id"])) for item in targets]
+        results = await asyncio.gather(*tasks, return_exceptions=True)
+        for item, bg in zip(targets, results):
+            if isinstance(bg, str) and bg:
+                item["banner"] = bg
+
+    async def search_shows(self, query: str, limit: int = 14) -> list[dict[str, Any]]:
         clean_q = query.strip()
         if not clean_q:
             return []
@@ -94,42 +141,74 @@ class TVmazeMetadataService:
             for item in items[:limit]
             if isinstance(item, dict) and item.get("show")
         ]
+        await self._enrich_backdrops(results, limit=6)
         return self._cache.set(cache_key, results)
 
     async def get_catalog(self) -> dict[str, Any]:
-        cache_key = "tvmaze:catalog:home"
+        cache_key = "tvmaze:catalog:home:v2"
         cached = self._cache.get(cache_key)
         if cached is not None:
             return cached
 
         client = get_http_client()
-        shows_resp = await client.get(f"{TVMAZE_BASE}/shows", params={"page": 0})
-        shows_resp.raise_for_status()
-        raw_shows: list[dict[str, Any]] = shows_resp.json()
+        # Fetch multiple TVmaze directory pages concurrently for a much larger library
+        page_tasks = [client.get(f"{TVMAZE_BASE}/shows", params={"page": page}) for page in (0, 1, 2)]
+        page_resps = await asyncio.gather(*page_tasks, return_exceptions=True)
 
-        with_images = [
-            _normalize_show(s)
-            for s in raw_shows
-            if isinstance(s, dict) and (s.get("image") or {}).get("original")
-        ]
+        raw_shows: list[dict[str, Any]] = []
+        for resp in page_resps:
+            if not isinstance(resp, Exception) and getattr(resp, "status_code", 0) == 200:
+                data = resp.json()
+                if isinstance(data, list):
+                    raw_shows.extend(data)
+
+        seen_ids: set[int] = set()
+        with_images: list[dict[str, Any]] = []
+        for s in raw_shows:
+            if not isinstance(s, dict):
+                continue
+            sid = s.get("id")
+            if not isinstance(sid, int) or sid in seen_ids:
+                continue
+            if not (s.get("image") or {}).get("original"):
+                continue
+            seen_ids.add(sid)
+            with_images.append(_normalize_show(s))
+
         with_images.sort(
             key=lambda x: (x["rating"] or 0.0, 1 if x["status"] == "Running" else 0),
             reverse=True,
         )
 
+        # Enrich top shows with genuine widescreen TVmaze backgrounds
+        await self._enrich_backdrops(with_images, limit=32)
+
         featured = with_images[0] if with_images else None
-        trending = with_images[:18]
-        sci_fi = [s for s in with_images if "Science-Fiction" in s["genres"] or "Thriller" in s["genres"]][:12]
-        drama = [s for s in with_images if "Drama" in s["genres"]][:12]
-        comedy = [s for s in with_images if "Comedy" in s["genres"]][:12]
+        trending = with_images[:40]
+        scifi = [
+            s for s in with_images
+            if "Science-Fiction" in s["genres"] or "Thriller" in s["genres"]
+        ][:20]
+        drama = [s for s in with_images if "Drama" in s["genres"]][:20]
+        crime = [
+            s for s in with_images
+            if "Crime" in s["genres"] or "Mystery" in s["genres"]
+        ][:20]
+        action = [
+            s for s in with_images
+            if "Action" in s["genres"] or "Adventure" in s["genres"]
+        ][:20]
+        comedy = [s for s in with_images if "Comedy" in s["genres"]][:20]
 
         payload = {
             "featured": featured,
             "trending": trending,
             "collections": [
-                {"id": "trending", "title": "الأعلى تقييماً", "items": trending[:12]},
-                {"id": "scifi", "title": "خيال علمي وإثارة", "items": sci_fi},
+                {"id": "trending", "title": "الأعلى تقييماً", "items": trending[:20]},
+                {"id": "scifi", "title": "خيال علمي وإثارة", "items": scifi},
                 {"id": "drama", "title": "دراما مختارة", "items": drama},
+                {"id": "crime", "title": "جريمة وغموض", "items": crime},
+                {"id": "action", "title": "أكشن ومغامرة", "items": action},
                 {"id": "comedy", "title": "كوميديا", "items": comedy},
             ],
         }
@@ -144,7 +223,12 @@ class TVmazeMetadataService:
         client = get_http_client()
         resp = await client.get(
             f"{TVMAZE_BASE}/shows/{tvmaze_id}",
-            params=[("embed[]", "seasons"), ("embed[]", "episodes"), ("embed[]", "cast")],
+            params=[
+                ("embed[]", "seasons"),
+                ("embed[]", "episodes"),
+                ("embed[]", "cast"),
+                ("embed[]", "images"),
+            ],
         )
         resp.raise_for_status()
         raw = resp.json()

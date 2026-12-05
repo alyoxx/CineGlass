@@ -90,7 +90,31 @@ if [ -f "${MOVIEBOX_DIR}/requirements.txt" ]; then
 fi
 log_ok "Moviebox-API dependencies installed."
 
-# 5. Build frontend bundle if neither dist/ nor backend/static/ exists and npm is available
+# 5. Install cloudflared binary for optional public Cloudflare Tunnel sharing
+BIN_LOCAL_DIR="${INSTALL_ROOT}/bin"
+if ! command -v cloudflared >/dev/null 2>&1 && [ ! -x "${BIN_LOCAL_DIR}/cloudflared" ]; then
+  ARCH=$(uname -m)
+  OS_NAME=$(uname -s)
+  CF_URL=""
+  if [ "$OS_NAME" = "Linux" ]; then
+    case "$ARCH" in
+      x86_64|amd64) CF_URL="https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64" ;;
+      aarch64|arm64) CF_URL="https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-arm64" ;;
+    esac
+  fi
+  if [ -n "$CF_URL" ]; then
+    log_step "Installing cloudflared for Cloudflare Quick Tunnel..."
+    mkdir -p "$BIN_LOCAL_DIR"
+    if curl -fsSL "$CF_URL" -o "${BIN_LOCAL_DIR}/cloudflared"; then
+      chmod +x "${BIN_LOCAL_DIR}/cloudflared"
+      log_ok "cloudflared ready."
+    else
+      rm -f "${BIN_LOCAL_DIR}/cloudflared"
+    fi
+  fi
+fi
+
+# 6. Build frontend bundle if neither dist/ nor backend/static/ exists and npm is available
 if [ ! -f "${APP_DIR}/dist/index.html" ] && [ ! -f "${APP_DIR}/backend/static/index.html" ]; then
   if command -v npm >/dev/null 2>&1; then
     log_step "Building CineGlass frontend assets..."

@@ -1,4 +1,4 @@
-"""Bridge layer for walterwhite-69/Moviebox-API."""
+"""Bridge layer for walterwhite-69/Moviebox-API (search, detail enrichment, streams & captions)."""
 
 from __future__ import annotations
 
@@ -15,6 +15,7 @@ from urllib.parse import urlencode
 import httpx
 
 from backend.cache import TTLCache
+from backend.metadata_service import strip_html
 
 DEFAULT_MOVIEBOX_URL = os.environ.get("MOVIEBOX_API_URL", "http://127.0.0.1:8001").rstrip("/")
 DEFAULT_MOVIEBOX_DIR = os.environ.get(
@@ -71,6 +72,108 @@ def _detect_moviebox_entry(moviebox_dir: Path) -> str:
     return "main:app"
 
 
+def _extract_image_url(val: Any) -> Optional[str]:
+    if isinstance(val, str) and val.strip().startswith(("http://", "https://", "//")):
+        return f"https:{val.strip()}" if val.strip().startswith("//") else val.strip()
+    if isinstance(val, dict):
+        for k in ("url", "src", "original", "large", "medium", "image"):
+            nested = val.get(k)
+            if isinstance(nested, str) and nested.strip():
+                return f"https:{nested.strip()}" if nested.strip().startswith("//") else nested.strip()
+    return None
+
+
+def _parse_genres(raw_genre: Any) -> list[str]:
+    if isinstance(raw_genre, list):
+        return [str(g).strip() for g in raw_genre if str(g).strip()][:5]
+    if isinstance(raw_genre, str) and raw_genre.strip():
+        return [g.strip() for g in re.split(r"[,/|]+", raw_genre) if g.strip()][:5]
+    return []
+
+
+def _parse_runtime_minutes(raw_duration: Any) -> Optional[int]:
+    if raw_duration is None:
+        return None
+    if isinstance(raw_duration, str):
+        m = re.search(r"(\d+)", raw_duration)
+        if not m:
+            return None
+        val = int(m.group(1))
+    elif isinstance(raw_duration, (int, float)):
+        val = int(raw_duration)
+    else:
+        return None
+    if val <= 0:
+        return None
+    # Moviebox sometimes returns duration in seconds (e.g. 7200s -> 120m)
+    return val // 60 if val > 400 else val
+
+
+def _normalize_moviebox_item(item: dict[str, Any]) -> Optional[dict[str, Any]]:
+    subject_id = str(item.get("subject_id") or item.get("subjectId") or item.get("id") or "").strip()
+    if not subject_id:
+        return None
+
+    raw_type = str(item.get("subjectType") or item.get("type") or "").lower()
+    is_series = raw_type in {"2", "tv", "series", "show"}
+
+    poster = (
+        _extract_image_url(item.get("poster"))
+        or _extract_image_url(item.get("cover"))
+        or _extract_image_url(item.get("posterUrl"))
+        or _extract_image_url(item.get("poster_url"))
+        or _extract_image_url(item.get("image"))
+        or _extract_image_url(item.get("thumbnail"))
+        or _extract_image_url(item.get("thumb"))
+    )
+    banner = (
+        _extract_image_url(item.get("backdrop"))
+        or _extract_image_url(item.get("banner"))
+        or _extract_image_url(item.get("stills"))
+        or poster
+    )
+
+    release = str(item.get("releaseDate") or item.get("year") or "")
+    year_match = re.search(r"(19|20)\d{2}", release)
+    year = year_match.group(0) if year_match else (release[:4] if len(release) >= 4 else None)
+
+    rating_raw = item.get("imdbRatingValue") or item.get("imdb_rating") or item.get("rating") or item.get("score")
+    try:
+        rating = round(float(rating_raw), 1) if rating_raw else None
+        if rating is not None and rating <= 0:
+            rating = None
+    except (TypeError, ValueError):
+        rating = None
+
+    genres = _parse_genres(item.get("genres") or item.get("genre") or item.get("category"))
+    summary = strip_html(
+        item.get("description")
+        or item.get("overview")
+        or item.get("synopsis")
+        or item.get("plot")
+        or item.get("intro")
+    )
+
+    return {
+        "id": f"moviebox:{subject_id}",
+        "subject_id": subject_id,
+        "tvmaze_id": None,
+        "anilist_id": None,
+        "title": item.get("title") or item.get("name") or "Untitled",
+        "media_type": "series" if is_series else "movie",
+        "year": year,
+        "rating": rating,
+        "genres": genres,
+        "runtime": _parse_runtime_minutes(item.get("duration") or item.get("runtime")),
+        "network": item.get("countryName") or item.get("country") or None,
+        "poster": poster,
+        "poster_medium": poster,
+        "banner": banner,
+        "summary": summary,
+        "source": "moviebox",
+    }
+
+
 class MovieboxBridge:
     """Manages and queries the walterwhite-69/Moviebox-API service."""
 
@@ -78,6 +181,7 @@ class MovieboxBridge:
         self.base_url = base_url.rstrip("/")
         self._process: Optional[subprocess.Popen[bytes]] = None
         self._stream_cache = TTLCache(max_entries=256, default_ttl=300)
+        self._meta_cache = TTLCache(max_entries=512, default_ttl=900)
         self._client = httpx.AsyncClient(
             limits=httpx.Limits(max_connections=64, max_keepalive_connections=16),
             timeout=httpx.Timeout(18.0, connect=4.0),
@@ -89,7 +193,6 @@ class MovieboxBridge:
         if await self.is_healthy():
             return True
 
-        # Only auto-spawn if pointing to local loopback port
         if "127.0.0.1:8001" not in self.base_url and "localhost:8001" not in self.base_url:
             return False
 
@@ -148,52 +251,151 @@ class MovieboxBridge:
             return False
 
     async def search(self, query: str) -> list[dict[str, Any]]:
-        if not query.strip():
+        clean = query.strip()
+        if not clean:
             return []
-        try:
-            resp = await self._client.get(f"{self.base_url}/search", params={"q": query.strip()})
-            resp.raise_for_status()
-            data = resp.json()
-        except httpx.HTTPError:
+        cache_key = f"mb:search:{clean.lower()}"
+        cached = self._meta_cache.get(cache_key)
+        if cached is not None:
+            return cached
+
+        data: Any = None
+        for endpoint in (f"{self.base_url}/search", f"{self.base_url}/api/search"):
+            try:
+                resp = await self._client.get(endpoint, params={"q": clean, "page": 1})
+                if resp.status_code < 400:
+                    data = resp.json()
+                    break
+            except httpx.HTTPError:
+                continue
+
+        if data is None:
             return []
 
-        raw_items = data if isinstance(data, list) else data.get("results") or data.get("items") or data.get("data") or []
+        if isinstance(data, list):
+            raw_items = data
+        elif isinstance(data, dict):
+            nested = data.get("data") if isinstance(data.get("data"), dict) else {}
+            raw_items = (
+                data.get("results")
+                or data.get("items")
+                or data.get("subjectList")
+                or nested.get("items")
+                or nested.get("subjectList")
+                or (data.get("data") if isinstance(data.get("data"), list) else [])
+                or []
+            )
+        else:
+            raw_items = []
+
         normalized: list[dict[str, Any]] = []
         for item in raw_items:
             if not isinstance(item, dict):
                 continue
-            subject_id = str(item.get("subject_id") or item.get("subjectId") or item.get("id") or "")
-            if not subject_id:
-                continue
-            raw_type = str(item.get("subjectType") or item.get("type") or "").lower()
-            is_series = raw_type in {"2", "tv", "series", "show"}
-            cover = item.get("cover") if isinstance(item.get("cover"), dict) else {}
-            poster = item.get("poster") or cover.get("url") or item.get("image")
-            release = str(item.get("releaseDate") or item.get("year") or "")
-            year = release[:4] if len(release) >= 4 else None
-            rating_raw = item.get("imdbRatingValue") or item.get("rating")
-            try:
-                rating = float(rating_raw) if rating_raw else None
-            except (TypeError, ValueError):
-                rating = None
+            norm = _normalize_moviebox_item(item)
+            if norm:
+                self._meta_cache.set(f"mb:item:{norm['subject_id']}", norm)
+                normalized.append(norm)
 
-            normalized.append(
-                {
-                    "id": f"moviebox:{subject_id}",
-                    "subject_id": subject_id,
-                    "tvmaze_id": None,
-                    "title": item.get("title") or item.get("name") or "Untitled",
-                    "media_type": "series" if is_series else "movie",
-                    "year": year,
-                    "rating": rating,
-                    "genres": item.get("genre") if isinstance(item.get("genre"), list) else [],
-                    "poster": poster,
-                    "poster_medium": poster,
-                    "summary": item.get("description") or item.get("overview") or "",
-                    "source": "moviebox",
-                }
-            )
+        if normalized:
+            self._meta_cache.set(cache_key, normalized)
         return normalized
+
+    async def get_movie_details(self, subject_id: str) -> dict[str, Any]:
+        cache_key = f"mb:detail:{subject_id}"
+        cached = self._meta_cache.get(cache_key)
+        if cached is not None:
+            return cached
+
+        base_item = self._meta_cache.get(f"mb:item:{subject_id}") or {
+            "id": f"moviebox:{subject_id}",
+            "subject_id": subject_id,
+            "tvmaze_id": None,
+            "anilist_id": None,
+            "title": "Movie",
+            "media_type": "movie",
+            "year": None,
+            "rating": None,
+            "genres": [],
+            "poster": None,
+            "poster_medium": None,
+            "banner": None,
+            "summary": "",
+            "source": "moviebox",
+        }
+
+        detail_raw: Any = None
+        for endpoint in (f"{self.base_url}/detail/{subject_id}", f"{self.base_url}/api/detail/{subject_id}"):
+            try:
+                resp = await self._client.get(endpoint, timeout=8.0)
+                if resp.status_code < 400:
+                    detail_raw = resp.json()
+                    break
+            except httpx.HTTPError:
+                continue
+
+        merged = dict(base_item)
+        cast: list[dict[str, Any]] = []
+
+        if isinstance(detail_raw, dict):
+            inner = detail_raw.get("subject") or detail_raw.get("data") or detail_raw
+            if isinstance(inner, dict):
+                parsed = _normalize_moviebox_item({**inner, "subject_id": subject_id})
+                if parsed:
+                    for key, val in parsed.items():
+                        if val:
+                            merged[key] = val
+
+                raw_cast = (
+                    detail_raw.get("stars")
+                    or detail_raw.get("staffList")
+                    or detail_raw.get("cast")
+                    or inner.get("stars")
+                    or inner.get("staffList")
+                    or []
+                )
+                if isinstance(raw_cast, list):
+                    for member in raw_cast[:12]:
+                        if not isinstance(member, dict):
+                            continue
+                        name = member.get("name") or member.get("staffName")
+                        if not name:
+                            continue
+                        cast.append(
+                            {
+                                "name": name,
+                                "character": member.get("character") or member.get("role") or "Cast",
+                                "photo": _extract_image_url(member.get("avatarUrl") or member.get("avatar") or member.get("photo")),
+                            }
+                        )
+
+        result = {
+            **merged,
+            "seasons": [],
+            "episodes": [],
+            "cast": cast,
+        }
+        return self._meta_cache.set(cache_key, result)
+
+    async def get_popular_movies(self) -> list[dict[str, Any]]:
+        cache_key = "mb:popular:movies"
+        cached = self._meta_cache.get(cache_key)
+        if cached is not None:
+            return cached
+
+        if not await self.is_healthy():
+            return []
+
+        results = await self.search("2025")
+        movies = [m for m in results if m.get("media_type") == "movie"]
+        if len(movies) < 6:
+            extra = await self.search("movie")
+            seen = {m["subject_id"] for m in movies}
+            for item in extra:
+                if item.get("media_type") == "movie" and item["subject_id"] not in seen:
+                    movies.append(item)
+                    seen.add(item["subject_id"])
+        return self._meta_cache.set(cache_key, movies[:16])
 
     async def get_episodes(self, subject_id: str) -> dict[str, Any]:
         resp = await self._client.get(f"{self.base_url}/episodes/{subject_id}")

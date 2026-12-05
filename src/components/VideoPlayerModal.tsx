@@ -1,14 +1,26 @@
 import Hls from 'hls.js';
-import { RotateCcw, X } from 'lucide-react';
+import {
+  Captions,
+  FastForward,
+  Loader2,
+  Lock,
+  RotateCcw,
+  SkipForward,
+  Unlock,
+  X,
+} from 'lucide-react';
 import Plyr from 'plyr';
-import { useEffect, useRef, useState } from 'react';
-import type { MediaItem, ResolvedCaption, ResolvedStream } from '../types/media';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useLanguage } from '../i18n/useLanguage';
+import type { Episode, MediaItem, ResolvedCaption, ResolvedStream } from '../types/media';
 import {
   clearPlaybackProgress,
   formatPlaybackTime,
   getPlaybackProgress,
   savePlaybackProgress,
 } from '../utils/playbackProgress';
+
+type SubtitleSize = 'sm' | 'md' | 'lg';
 
 interface VideoPlayerModalProps {
   playbackKey: string;
@@ -21,8 +33,13 @@ interface VideoPlayerModalProps {
   streams: ResolvedStream[];
   captions: ResolvedCaption[];
   poster?: string | null;
+  still?: string | null;
+  episodes?: Episode[];
+  onSelectEpisode?: (ep: Episode) => Promise<void> | void;
   onClose: () => void;
 }
+
+const SUB_SIZE_KEY = 'cineglass:sub-size:v1';
 
 function parseQualityNumber(label: string): number {
   const match = label.match(/(\d{3,4})/);
@@ -40,16 +57,57 @@ export function VideoPlayerModal({
   streams,
   captions,
   poster,
+  still,
+  episodes = [],
+  onSelectEpisode,
   onClose,
 }: VideoPlayerModalProps) {
+  const { t } = useLanguage();
   const videoRef = useRef<HTMLVideoElement>(null);
   const plyrRef = useRef<Plyr | null>(null);
   const hlsRef = useRef<Hls | null>(null);
   const lastSavedAtRef = useRef<number>(0);
   const hasRestoredRef = useRef<boolean>(false);
+  const lastTapRef = useRef<{ time: number; side: 'left' | 'right' } | null>(null);
 
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [resumedFrom, setResumedFrom] = useState<number | null>(null);
+  const [touchLocked, setTouchLocked] = useState(false);
+  const [seekFeedback, setSeekFeedback] = useState<{ side: 'left' | 'right'; label: string } | null>(
+    null
+  );
+
+  const [showSubSettings, setShowSubSettings] = useState(false);
+  const [subSize, setSubSize] = useState<SubtitleSize>(() => {
+    if (typeof window === 'undefined') return 'md';
+    const stored = window.localStorage.getItem(SUB_SIZE_KEY);
+    return stored === 'sm' || stored === 'lg' ? stored : 'md';
+  });
+  const [subOffset, setSubOffset] = useState(0);
+
+  const [switchingNext, setSwitchingNext] = useState(false);
+  const [nextCountdown, setNextCountdown] = useState<number | null>(null);
+  const [countdownCancelled, setCountdownCancelled] = useState(false);
+
+  const nextEpisode = useMemo(() => {
+    if (!episodes || episodes.length === 0 || episode === undefined) return null;
+    const idx = episodes.findIndex(
+      (ep) => ep.number === episode && (season === undefined || ep.season === season)
+    );
+    if (idx < 0 || idx + 1 >= episodes.length) return null;
+    return episodes[idx + 1];
+  }, [episodes, season, episode]);
+
+  const handleTriggerNextEpisode = useCallback(async () => {
+    if (!nextEpisode || !onSelectEpisode || switchingNext) return;
+    setSwitchingNext(true);
+    setNextCountdown(null);
+    try {
+      await onSelectEpisode(nextEpisode);
+    } finally {
+      setSwitchingNext(false);
+    }
+  }, [nextEpisode, onSelectEpisode, switchingNext]);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -60,6 +118,35 @@ export function VideoPlayerModal({
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [onClose]);
+
+  useEffect(() => {
+    setNextCountdown(null);
+    setCountdownCancelled(false);
+    setResumedFrom(null);
+    setSubOffset(0);
+    setSwitchingNext(false);
+  }, [playbackKey]);
+
+  useEffect(() => {
+    if (nextCountdown === null) return;
+    if (nextCountdown <= 0) {
+      void handleTriggerNextEpisode();
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      setNextCountdown((c) => (c !== null ? c - 1 : null));
+    }, 1000);
+    return () => window.clearTimeout(timer);
+  }, [nextCountdown, handleTriggerNextEpisode]);
+
+  const nextCountdownRef = useRef<number | null>(nextCountdown);
+  nextCountdownRef.current = nextCountdown;
+  const countdownCancelledRef = useRef<boolean>(countdownCancelled);
+  countdownCancelledRef.current = countdownCancelled;
+  const nextEpisodeRef = useRef<Episode | null>(nextEpisode);
+  nextEpisodeRef.current = nextEpisode;
+  const onSelectEpisodeRef = useRef(onSelectEpisode);
+  onSelectEpisodeRef.current = onSelectEpisode;
 
   useEffect(() => {
     const videoEl = videoRef.current;
@@ -85,6 +172,7 @@ export function VideoPlayerModal({
         title,
         subtitle,
         poster,
+        still,
         season,
         episode,
         item,
@@ -107,7 +195,21 @@ export function VideoPlayerModal({
     };
 
     const onLoadedMetadata = () => restoreSavedPosition();
-    const onTimeUpdate = () => persistNow(false);
+    const onTimeUpdate = () => {
+      persistNow(false);
+      if (
+        nextEpisodeRef.current &&
+        onSelectEpisodeRef.current &&
+        !countdownCancelledRef.current &&
+        nextCountdownRef.current === null &&
+        Number.isFinite(videoEl.duration) &&
+        videoEl.duration > 40 &&
+        videoEl.duration - videoEl.currentTime <= 10 &&
+        videoEl.duration - videoEl.currentTime > 0.5
+      ) {
+        setNextCountdown(10);
+      }
+    };
     const onPauseOrSeek = () => persistNow(true);
     const onEnded = () => {
       savePlaybackProgress({
@@ -118,10 +220,14 @@ export function VideoPlayerModal({
         title,
         subtitle,
         poster,
+        still,
         season,
         episode,
         item,
       });
+      if (nextEpisodeRef.current && onSelectEpisodeRef.current && !countdownCancelledRef.current) {
+        setNextCountdown((prev) => (prev === null ? 5 : prev));
+      }
     };
     const onBeforeUnload = () => persistNow(true);
 
@@ -229,7 +335,7 @@ export function VideoPlayerModal({
         plyrRef.current = player;
 
         const existingTracks = videoEl.querySelectorAll('track');
-        existingTracks.forEach((t) => t.remove());
+        existingTracks.forEach((tr) => tr.remove());
         buildTracks().forEach((track) => {
           const trackEl = document.createElement('track');
           trackEl.kind = track.kind;
@@ -268,7 +374,7 @@ export function VideoPlayerModal({
     }
 
     return cleanup;
-  }, [playbackKey, itemId, item, season, episode, streams, captions, title, subtitle, poster]);
+  }, [playbackKey, itemId, item, season, episode, streams, captions, title, subtitle, poster, still]);
 
   const handleRestartFromBeginning = () => {
     const videoEl = videoRef.current;
@@ -279,15 +385,73 @@ export function VideoPlayerModal({
     setResumedFrom(null);
   };
 
+  const handleSkipIntro = () => {
+    const videoEl = videoRef.current;
+    if (!videoEl) return;
+    const target = Math.min(videoEl.duration || Infinity, videoEl.currentTime + 85);
+    videoEl.currentTime = target;
+  };
+
+  const handleSubSizeChange = (size: SubtitleSize) => {
+    setSubSize(size);
+    try {
+      window.localStorage.setItem(SUB_SIZE_KEY, size);
+    } catch {
+      // Ignore storage error
+    }
+  };
+
+  const shiftSubtitles = (delta: number) => {
+    const videoEl = videoRef.current;
+    if (!videoEl) return;
+    const tracks = videoEl.textTracks;
+    for (let i = 0; i < tracks.length; i += 1) {
+      const cues = tracks[i].cues;
+      if (!cues) continue;
+      for (let j = 0; j < cues.length; j += 1) {
+        const cue = cues[j];
+        cue.startTime = Math.max(0, cue.startTime + delta);
+        cue.endTime = Math.max(cue.startTime + 0.25, cue.endTime + delta);
+      }
+    }
+    setSubOffset((prev) => Number((prev + delta).toFixed(1)));
+  };
+
+  const handleTouchAreaTap = (e: React.TouchEvent<HTMLDivElement>) => {
+    if (touchLocked || !videoRef.current) return;
+    const rect = e.currentTarget.getBoundingClientRect();
+    const x = e.changedTouches[0]?.clientX ?? 0;
+    const relX = (x - rect.left) / rect.width;
+    const side: 'left' | 'right' | null = relX < 0.34 ? 'left' : relX > 0.66 ? 'right' : null;
+    if (!side) return;
+
+    const now = Date.now();
+    if (lastTapRef.current && lastTapRef.current.side === side && now - lastTapRef.current.time < 280) {
+      const delta = side === 'right' ? 10 : -10;
+      const vid = videoRef.current;
+      vid.currentTime = Math.max(0, Math.min(vid.duration || Infinity, vid.currentTime + delta));
+      setSeekFeedback({ side, label: delta > 0 ? '+10s' : '-10s' });
+      window.setTimeout(() => setSeekFeedback(null), 650);
+      lastTapRef.current = null;
+    } else {
+      lastTapRef.current = { time: now, side };
+    }
+  };
+
+  const cueFontPx = subSize === 'sm' ? '15px' : subSize === 'lg' ? '24px' : '19px';
+
   return (
     <div
       role="dialog"
       aria-modal="true"
-      aria-label={`مشغل الفيديو: ${title}`}
-      className="fixed inset-0 z-50 flex flex-col bg-black/95 backdrop-blur-2xl p-3 sm:p-8 pt-[max(0.75rem,env(safe-area-inset-top))] pb-[max(0.75rem,env(safe-area-inset-bottom))]"
+      aria-label={title}
+      className="fixed inset-0 z-50 flex flex-col bg-black/95 backdrop-blur-2xl p-3 sm:p-6 pt-[max(0.75rem,env(safe-area-inset-top))] pb-[max(0.75rem,env(safe-area-inset-bottom))]"
     >
-      <div className="mx-auto flex w-full max-w-[1240px] items-center justify-between gap-3 pb-3 sm:pb-4">
-        <div className="min-w-0">
+      <style>{`.cineglass-player-shell video::cue { font-size: ${cueFontPx} !important; background: rgba(0, 0, 0, 0.72); color: #f5f5f7; }`}</style>
+
+      {/* Frosted Top Controls Bar */}
+      <div className="mx-auto flex w-full max-w-[1260px] flex-wrap items-center justify-between gap-2.5 pb-3">
+        <div className="min-w-0 flex-1">
           <h2 className="truncate font-display text-base sm:text-xl font-semibold text-white">
             {title}
           </h2>
@@ -296,33 +460,135 @@ export function VideoPlayerModal({
           )}
         </div>
 
-        <button
-          type="button"
-          onClick={onClose}
-          className="glass-surface flex min-h-[44px] items-center gap-2 rounded-xl px-4 py-2 text-xs sm:text-sm font-medium text-zinc-100 hover:bg-white/15 transition-colors shrink-0 cursor-pointer"
-        >
-          <X className="h-4 w-4" />
-          <span>إغلاق</span>
-        </button>
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          {!errorMessage && (
+            <>
+              {(episode !== undefined || item?.media_type === 'anime') && (
+                <button
+                  type="button"
+                  onClick={handleSkipIntro}
+                  className="glass-surface inline-flex min-h-[42px] items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-medium text-amber-200 hover:bg-white/15 transition-colors cursor-pointer"
+                >
+                  <FastForward className="h-3.5 w-3.5 shrink-0" />
+                  <span>{t('skipIntro')}</span>
+                </button>
+              )}
+
+              {nextEpisode && onSelectEpisode && (
+                <button
+                  type="button"
+                  disabled={switchingNext}
+                  onClick={() => void handleTriggerNextEpisode()}
+                  className="glass-surface inline-flex min-h-[42px] items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-medium text-zinc-100 hover:bg-white/15 transition-colors cursor-pointer disabled:opacity-50"
+                >
+                  {switchingNext ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin text-amber-300" />
+                  ) : (
+                    <SkipForward className="h-3.5 w-3.5 shrink-0" />
+                  )}
+                  <span className="hidden sm:inline">{t('nextEpisode')}</span>
+                </button>
+              )}
+
+              {captions.length > 0 && (
+                <div className="relative">
+                  <button
+                    type="button"
+                    onClick={() => setShowSubSettings((v) => !v)}
+                    className={`glass-surface inline-flex min-h-[42px] items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-medium transition-colors cursor-pointer ${
+                      showSubSettings ? 'text-amber-300 border-amber-400/40' : 'text-zinc-200 hover:bg-white/15'
+                    }`}
+                  >
+                    <Captions className="h-3.5 w-3.5 shrink-0" />
+                    <span className="hidden sm:inline">{t('subtitleSettings')}</span>
+                  </button>
+
+                  {showSubSettings && (
+                    <div className="glass-elevated absolute end-0 top-12 z-40 w-56 rounded-2xl p-3.5 shadow-2xl">
+                      <div className="text-[11px] font-medium text-zinc-400 mb-2">
+                        {t('subtitleSettings')}
+                      </div>
+                      <div className="grid grid-cols-3 gap-1.5 mb-3">
+                        {(['sm', 'md', 'lg'] as const).map((sz) => (
+                          <button
+                            key={sz}
+                            type="button"
+                            onClick={() => handleSubSizeChange(sz)}
+                            className={`min-h-[34px] rounded-lg text-xs font-medium uppercase cursor-pointer ${
+                              subSize === sz
+                                ? 'bg-white text-black'
+                                : 'bg-white/[0.06] text-zinc-300 hover:bg-white/15'
+                            }`}
+                          >
+                            {sz}
+                          </button>
+                        ))}
+                      </div>
+                      <div className="flex items-center justify-between gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => shiftSubtitles(-0.5)}
+                          className="min-h-[34px] flex-1 rounded-lg bg-white/[0.06] text-xs font-mono text-zinc-200 hover:bg-white/15 cursor-pointer"
+                        >
+                          -0.5s
+                        </button>
+                        <span className="text-xs font-mono text-amber-300 tabular-nums px-1">
+                          {subOffset > 0 ? `+${subOffset}s` : `${subOffset}s`}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => shiftSubtitles(0.5)}
+                          className="min-h-[34px] flex-1 rounded-lg bg-white/[0.06] text-xs font-mono text-zinc-200 hover:bg-white/15 cursor-pointer"
+                        >
+                          +0.5s
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              <button
+                type="button"
+                onClick={() => setTouchLocked((v) => !v)}
+                aria-label={touchLocked ? t('unlockScreen') : t('lockScreen')}
+                className={`glass-surface inline-flex min-h-[42px] items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-medium transition-colors cursor-pointer md:hidden ${
+                  touchLocked ? 'text-amber-300 border-amber-400/50' : 'text-zinc-200'
+                }`}
+              >
+                {touchLocked ? <Lock className="h-3.5 w-3.5" /> : <Unlock className="h-3.5 w-3.5" />}
+              </button>
+            </>
+          )}
+
+          <button
+            type="button"
+            onClick={onClose}
+            className="glass-surface flex min-h-[42px] items-center gap-1.5 rounded-xl px-3.5 py-1.5 text-xs sm:text-sm font-medium text-zinc-100 hover:bg-white/15 transition-colors cursor-pointer"
+          >
+            <X className="h-4 w-4" />
+            <span>{t('close')}</span>
+          </button>
+        </div>
       </div>
 
       {resumedFrom !== null && !errorMessage && (
-        <div className="mx-auto mb-3 flex w-full max-w-[1240px] flex-wrap items-center justify-between gap-2 rounded-xl bg-white/[0.06] border border-white/[0.08] px-3.5 py-2 text-xs text-zinc-200">
+        <div className="mx-auto mb-3 flex w-full max-w-[1260px] flex-wrap items-center justify-between gap-2 rounded-xl bg-white/[0.06] border border-white/[0.08] px-3.5 py-2 text-xs text-zinc-200">
           <span className="tabular-nums">
-            تم استئناف المشاهدة تلقائياً من {formatPlaybackTime(resumedFrom)}
+            {t('resumedFrom')} {formatPlaybackTime(resumedFrom)}
           </span>
           <button
             type="button"
             onClick={handleRestartFromBeginning}
-            className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg px-2.5 py-1 text-xs font-medium text-amber-300 hover:bg-white/[0.06] transition-colors cursor-pointer"
+            className="inline-flex min-h-[34px] items-center gap-1.5 rounded-lg px-2.5 py-1 text-xs font-medium text-amber-300 hover:bg-white/[0.06] transition-colors cursor-pointer"
           >
             <RotateCcw className="h-3.5 w-3.5" />
-            <span>البدء من الأول</span>
+            <span>{t('fromStart')}</span>
           </button>
         </div>
       )}
 
-      <div className="cineglass-player-shell mx-auto flex w-full max-w-[1240px] flex-1 items-center justify-center min-h-0">
+      <div className="cineglass-player-shell relative mx-auto flex w-full max-w-[1260px] flex-1 items-center justify-center min-h-0">
         {errorMessage ? (
           <div className="glass-surface max-w-md rounded-2xl p-6 text-center">
             <p className="text-sm text-zinc-200">{errorMessage}</p>
@@ -331,11 +597,14 @@ export function VideoPlayerModal({
               onClick={onClose}
               className="mt-4 min-h-[44px] rounded-xl bg-white px-5 py-2 text-sm font-medium text-black hover:bg-zinc-200 transition-colors cursor-pointer"
             >
-              العودة للتفاصيل
+              {t('close')}
             </button>
           </div>
         ) : (
-          <div className="w-full max-h-full aspect-video rounded-2xl overflow-hidden border border-white/10 bg-black shadow-2xl">
+          <div
+            onTouchEnd={handleTouchAreaTap}
+            className="relative w-full max-h-full aspect-video rounded-2xl overflow-hidden border border-white/10 bg-black shadow-2xl"
+          >
             <video
               ref={videoRef}
               playsInline
@@ -343,6 +612,63 @@ export function VideoPlayerModal({
               poster={poster || undefined}
               className="h-full w-full"
             />
+
+            {/* Double-Tap Seek Feedback */}
+            {seekFeedback && (
+              <div
+                className={`pointer-events-none absolute top-1/2 -translate-y-1/2 z-30 glass-elevated rounded-2xl px-4 py-2 text-sm font-mono font-semibold text-amber-300 ${
+                  seekFeedback.side === 'left' ? 'left-6' : 'right-6'
+                }`}
+              >
+                {seekFeedback.label}
+              </div>
+            )}
+
+            {/* Mobile Touch Lock Overlay */}
+            {touchLocked && (
+              <div className="absolute inset-0 z-30 flex items-end justify-end p-4 bg-transparent">
+                <button
+                  type="button"
+                  onClick={() => setTouchLocked(false)}
+                  className="glass-elevated flex min-h-[44px] items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-medium text-amber-300 shadow-lg cursor-pointer"
+                >
+                  <Unlock className="h-4 w-4" />
+                  <span>{t('unlockScreen')}</span>
+                </button>
+              </div>
+            )}
+
+            {/* Auto-Next Episode Countdown Card */}
+            {nextCountdown !== null && nextEpisode && (
+              <div className="glass-elevated absolute bottom-16 end-4 z-30 w-64 rounded-2xl p-3.5 shadow-2xl">
+                <div className="text-[11px] font-medium text-amber-300 tabular-nums">
+                  {t('nextUpIn')} {nextCountdown}
+                  {t('seconds')}
+                </div>
+                <div className="mt-1 truncate text-xs font-semibold text-white">
+                  {t('episode')} {nextEpisode.number} — {nextEpisode.name}
+                </div>
+                <div className="mt-3 flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => void handleTriggerNextEpisode()}
+                    className="flex-1 min-h-[36px] rounded-xl bg-white px-3 text-xs font-semibold text-black hover:bg-zinc-200 cursor-pointer"
+                  >
+                    {t('playNextNow')}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setCountdownCancelled(true);
+                      setNextCountdown(null);
+                    }}
+                    className="min-h-[36px] rounded-xl bg-white/[0.08] px-3 text-xs text-zinc-300 hover:text-white cursor-pointer"
+                  >
+                    {t('cancel')}
+                  </button>
+                </div>
+              </div>
+            )}
           </div>
         )}
       </div>

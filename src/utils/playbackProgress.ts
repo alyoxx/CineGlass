@@ -13,6 +13,7 @@ export interface PlaybackRecord {
   title: string;
   subtitle?: string;
   poster?: string | null;
+  still?: string | null;
   season?: number;
   episode?: number;
   item?: MediaItem;
@@ -66,6 +67,12 @@ export function getPlaybackProgress(key: string): PlaybackRecord | null {
   return record;
 }
 
+export function isPlaybackStarted(key: string): boolean {
+  const all = readAllRecords();
+  const record = all[key];
+  return Boolean(record && (record.completed || record.time >= 5));
+}
+
 export function getLatestSeriesProgress(itemId: string): PlaybackRecord | null {
   const all = readAllRecords();
   const matching = Object.values(all)
@@ -98,6 +105,7 @@ export function savePlaybackProgress(input: {
   title: string;
   subtitle?: string;
   poster?: string | null;
+  still?: string | null;
   season?: number;
   episode?: number;
   item?: MediaItem;
@@ -117,6 +125,7 @@ export function savePlaybackProgress(input: {
     title: input.title,
     subtitle: input.subtitle,
     poster: input.poster,
+    still: input.still ?? all[input.key]?.still ?? null,
     season: input.season,
     episode: input.episode,
     item: input.item,

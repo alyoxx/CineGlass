@@ -14,10 +14,7 @@ from backend.metadata_service import strip_html
 
 ANILIST_URL = "https://graphql.anilist.co"
 
-_CATALOG_QUERY = """
-query AnimeCatalog {
-  trending: Page(page: 1, perPage: 16) {
-    media(type: ANIME, sort: [TRENDING_DESC, POPULARITY_DESC], isAdult: false) {
+_MEDIA_FIELDS = """
       id
       title { romaji english native }
       coverImage { extraLarge large }
@@ -29,44 +26,44 @@ query AnimeCatalog {
       genres
       status
       description(asHtml: false)
-    }
-  }
-  topRated: Page(page: 1, perPage: 12) {
-    media(type: ANIME, sort: [SCORE_DESC], isAdult: false) {
-      id
-      title { romaji english native }
-      coverImage { extraLarge large }
-      bannerImage
-      averageScore
-      episodes
-      seasonYear
-      duration
-      genres
-      status
-      description(asHtml: false)
-    }
-  }
-}
+      streamingEpisodes {
+        thumbnail
+      }
 """
 
-_SEARCH_QUERY = """
-query AnimeSearch($search: String!) {
-  Page(page: 1, perPage: 16) {
-    media(type: ANIME, search: $search, sort: [POPULARITY_DESC], isAdult: false) {
-      id
-      title { romaji english native }
-      coverImage { extraLarge large }
-      bannerImage
-      averageScore
-      episodes
-      seasonYear
-      duration
-      genres
-      status
-      description(asHtml: false)
-    }
-  }
-}
+_CATALOG_QUERY = f"""
+query AnimeCatalog {{
+  trending: Page(page: 1, perPage: 24) {{
+    media(type: ANIME, sort: [TRENDING_DESC, POPULARITY_DESC], isAdult: false) {{
+      {_MEDIA_FIELDS}
+    }}
+  }}
+  topRated: Page(page: 1, perPage: 24) {{
+    media(type: ANIME, sort: [SCORE_DESC], isAdult: false) {{
+      {_MEDIA_FIELDS}
+    }}
+  }}
+  action: Page(page: 1, perPage: 20) {{
+    media(type: ANIME, genre_in: ["Action"], sort: [POPULARITY_DESC], isAdult: false) {{
+      {_MEDIA_FIELDS}
+    }}
+  }}
+  fantasy: Page(page: 1, perPage: 20) {{
+    media(type: ANIME, genre_in: ["Fantasy", "Sci-Fi"], sort: [POPULARITY_DESC], isAdult: false) {{
+      {_MEDIA_FIELDS}
+    }}
+  }}
+}}
+"""
+
+_SEARCH_QUERY = f"""
+query AnimeSearch($search: String!) {{
+  Page(page: 1, perPage: 20) {{
+    media(type: ANIME, search: $search, sort: [POPULARITY_DESC], isAdult: false) {{
+      {_MEDIA_FIELDS}
+    }}
+  }}
+}}
 """
 
 _DETAIL_QUERY = """
@@ -145,6 +142,13 @@ def _normalize_anilist_media(m: dict[str, Any]) -> dict[str, Any]:
     avg_score = m.get("averageScore")
     rating = round(avg_score / 10.0, 1) if isinstance(avg_score, (int, float)) and avg_score > 0 else None
 
+    streaming_eps = m.get("streamingEpisodes") or []
+    ep_thumb = next(
+        (ep.get("thumbnail") for ep in streaming_eps if isinstance(ep, dict) and ep.get("thumbnail")),
+        None,
+    )
+    backdrop = m.get("bannerImage") or ep_thumb or cover.get("extraLarge")
+
     return {
         "id": f"anilist:{m.get('id')}",
         "anilist_id": m.get("id"),
@@ -161,7 +165,7 @@ def _normalize_anilist_media(m: dict[str, Any]) -> dict[str, Any]:
         "episodes_count": m.get("episodes"),
         "poster": cover.get("extraLarge") or cover.get("large"),
         "poster_medium": cover.get("large") or cover.get("extraLarge"),
-        "banner": m.get("bannerImage") or cover.get("extraLarge"),
+        "banner": backdrop,
         "summary": strip_html(m.get("description")),
         "source": "anilist",
     }
@@ -185,8 +189,8 @@ class AnimeService:
     """AniList GraphQL metadata + async anicli-api stream extraction with TTL cache."""
 
     def __init__(self) -> None:
-        self._meta_cache = TTLCache(max_entries=256, default_ttl=600)
-        self._stream_cache = TTLCache(max_entries=256, default_ttl=300)
+        self._meta_cache = TTLCache(max_entries=512, default_ttl=900)
+        self._stream_cache = TTLCache(max_entries=320, default_ttl=300)
 
     async def _gql(self, query: str, variables: Optional[dict[str, Any]] = None) -> dict[str, Any]:
         client = get_http_client()
@@ -200,26 +204,27 @@ class AnimeService:
         return payload.get("data") or {}
 
     async def get_catalog(self) -> dict[str, Any]:
-        cached = self._meta_cache.get("anime:catalog")
+        cached = self._meta_cache.get("anime:catalog:v2")
         if cached is not None:
             return cached
 
         data = await self._gql(_CATALOG_QUERY)
-        trending_raw = ((data.get("trending") or {}).get("media")) or []
-        top_raw = ((data.get("topRated") or {}).get("media")) or []
-
-        trending = [_normalize_anilist_media(m) for m in trending_raw]
-        top_rated = [_normalize_anilist_media(m) for m in top_raw]
+        trending = [_normalize_anilist_media(m) for m in ((data.get("trending") or {}).get("media") or [])]
+        top_rated = [_normalize_anilist_media(m) for m in ((data.get("topRated") or {}).get("media") or [])]
+        action = [_normalize_anilist_media(m) for m in ((data.get("action") or {}).get("media") or [])]
+        fantasy = [_normalize_anilist_media(m) for m in ((data.get("fantasy") or {}).get("media") or [])]
 
         result = {
             "trending": trending,
             "top_rated": top_rated,
             "collections": [
-                {"id": "anime-trending", "title": "أنمي رائج الآن", "items": trending[:12]},
-                {"id": "anime-top", "title": "أعلى تقييمات الأنمي", "items": top_rated[:12]},
+                {"id": "anime-trending", "title": "أنمي رائج الآن", "items": trending[:20]},
+                {"id": "anime-top", "title": "أعلى تقييمات الأنمي", "items": top_rated[:20]},
+                {"id": "anime-action", "title": "أنمي أكشن وقتال", "items": action[:20]},
+                {"id": "anime-fantasy", "title": "خيال علمي وفانتازيا", "items": fantasy[:20]},
             ],
         }
-        return self._meta_cache.set("anime:catalog", result)
+        return self._meta_cache.set("anime:catalog:v2", result)
 
     async def search(self, query: str) -> list[dict[str, Any]]:
         clean = query.strip()
@@ -321,7 +326,6 @@ class AnimeService:
         if not search_results:
             return []
 
-        # Pick best matching anime title
         ranked = sorted(
             search_results,
             key=lambda item: _token_score(str(getattr(item, "title", "")), queries),
@@ -342,7 +346,6 @@ class AnimeService:
         if not sources:
             return []
 
-        # Fetch videos concurrently from top 3 player sources
         video_tasks = [
             asyncio.wait_for(src.a_get_videos(), timeout=8.0) for src in sources[:3]
         ]
@@ -391,7 +394,6 @@ class AnimeService:
         if cached is not None:
             return cached
 
-        # Check if anicli_api is available at all
         try:
             importlib.import_module("anicli_api")
             anicli_available = True
@@ -407,7 +409,6 @@ class AnimeService:
                 "captions": [],
             }
 
-        # Query extractors sequentially or in fast race; keep first strong stream set
         tasks = [
             self._resolve_via_extractor(mod, queries, episode)
             for mod in _EXTRACTOR_MODULES

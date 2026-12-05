@@ -22,6 +22,7 @@ def main() -> None:
     parser.add_argument("--host", default=os.environ.get("CINEGLASS_HOST", "0.0.0.0"))
     parser.add_argument("--port", type=int, default=int(os.environ.get("CINEGLASS_PORT", "8000")))
     parser.add_argument("--moviebox-url", default=os.environ.get("MOVIEBOX_API_URL", "http://127.0.0.1:8001"))
+    parser.add_argument("--tunnel", action="store_true", help="Start Cloudflare Quick Tunnel on boot")
     args = parser.parse_args()
 
     if not _check_port_available(args.host, args.port):
@@ -35,6 +36,8 @@ def main() -> None:
 
     os.environ["CINEGLASS_PORT"] = str(args.port)
     os.environ["MOVIEBOX_API_URL"] = args.moviebox_url
+    if args.tunnel:
+        os.environ["CINEGLASS_TUNNEL"] = "1"
 
     try:
         uvicorn.run(

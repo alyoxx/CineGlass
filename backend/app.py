@@ -1,4 +1,4 @@
-"""FastAPI application entrypoint for CineGlass (ORJSON + GZip + Pooled HTTPX + TTL Cache)."""
+"""FastAPI application entrypoint for CineGlass (ORJSON + GZip + Pooled HTTPX + Cloudflare Tunnel)."""
 
 from __future__ import annotations
 
@@ -25,6 +25,7 @@ from backend.http_pool import close_http_client
 from backend.metadata_service import TVmazeMetadataService
 from backend.moviebox_bridge import MovieboxBridge
 from backend.proxy import router as proxy_router
+from backend.tunnel_service import CloudflareTunnelManager
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 DIST_DIR = BASE_DIR / "dist"
@@ -54,7 +55,7 @@ def print_startup_banner(port: int, moviebox_url: str) -> None:
     local_url = f"http://127.0.0.1:{port}"
     lan_url = f"http://{lan_ip}:{port}"
 
-    print("\n\033[38;5;221m  ✦ CineGlass\033[0m  \033[2mApple TV Style Streaming Studio\033[0m", flush=True)
+    print("\n\033[38;5;221m  ✦ CineGlass\033[0m  \033[2mCinema Streaming Studio\033[0m", flush=True)
     print("  ─────────────────────────────────────────────────────", flush=True)
     print(f"  \033[1mLocal:\033[0m      \033[36m{local_url}\033[0m", flush=True)
     print(f"  \033[1mNetwork:\033[0m    \033[36m{lan_url}\033[0m", flush=True)
@@ -65,6 +66,7 @@ def print_startup_banner(port: int, moviebox_url: str) -> None:
 metadata_service = TVmazeMetadataService()
 anime_service = AnimeService()
 moviebox_bridge = MovieboxBridge()
+tunnel_manager = CloudflareTunnelManager()
 
 
 @asynccontextmanager
@@ -72,13 +74,20 @@ async def lifespan(_: FastAPI):
     port = int(os.environ.get("CINEGLASS_PORT", "8000"))
     print_startup_banner(port=port, moviebox_url=moviebox_bridge.base_url)
 
-    async def _boot_moviebox() -> None:
+    async def _boot_background() -> None:
         try:
             await moviebox_bridge.start_managed_service()
         except Exception:
             pass
+        if os.environ.get("CINEGLASS_TUNNEL") == "1":
+            try:
+                snap = await tunnel_manager.start(port)
+                if snap.get("url"):
+                    print(f"  \033[1mPublic Tunnel:\033[0m \033[32m{snap['url']}\033[0m\n", flush=True)
+            except Exception:
+                pass
 
-    bg_task = asyncio.create_task(_boot_moviebox())
+    bg_task = asyncio.create_task(_boot_background())
     try:
         yield
     finally:
@@ -86,6 +95,7 @@ async def lifespan(_: FastAPI):
         await asyncio.gather(
             metadata_service.close(),
             moviebox_bridge.close(),
+            tunnel_manager.close(),
             close_http_client(),
             return_exceptions=True,
         )
@@ -93,7 +103,7 @@ async def lifespan(_: FastAPI):
 
 app = FastAPI(
     title="CineGlass",
-    version="1.1.0",
+    version="1.2.0",
     lifespan=lifespan,
     default_response_class=DefaultFastAPIResponse,
 )
@@ -118,22 +128,41 @@ async def health() -> dict[str, object]:
         "moviebox_connected": bridge_ok,
         "moviebox_url": moviebox_bridge.base_url,
         "lan_ip": get_lan_ip(),
+        "tunnel": tunnel_manager.snapshot(),
     }
+
+
+@app.get("/api/tunnel/status")
+async def tunnel_status() -> dict[str, object]:
+    return tunnel_manager.snapshot()
+
+
+@app.post("/api/tunnel/start")
+async def tunnel_start() -> dict[str, object]:
+    port = int(os.environ.get("CINEGLASS_PORT", "8000"))
+    return await tunnel_manager.start(port)
+
+
+@app.post("/api/tunnel/stop")
+async def tunnel_stop() -> dict[str, object]:
+    return await tunnel_manager.stop()
 
 
 @app.get("/api/catalog")
 async def catalog() -> dict[str, object]:
-    tvmaze_res, anime_res, bridge_ok = await asyncio.gather(
+    tvmaze_res, anime_res, bridge_ok, popular_movies = await asyncio.gather(
         metadata_service.get_catalog(),
         anime_service.get_catalog(),
         moviebox_bridge.is_healthy(),
+        moviebox_bridge.get_popular_movies(),
         return_exceptions=True,
     )
 
     tv_data = tvmaze_res if isinstance(tvmaze_res, dict) else {"featured": None, "trending": [], "collections": []}
     anime_data = anime_res if isinstance(anime_res, dict) else {"trending": [], "collections": []}
+    movies_list = popular_movies if isinstance(popular_movies, list) else []
 
-    # Build multi-slide Hero Carousel mixing top TV series & trending AniList anime
+    # Build multi-slide Hero Carousel mixing real-backdropped Series & AniList Anime
     hero_items: list[dict[str, object]] = []
     tv_trending = tv_data.get("trending") or []
     anime_trending = anime_data.get("trending") or []
@@ -144,8 +173,13 @@ async def catalog() -> dict[str, object]:
             hero_items.append(anime_trending[idx])
 
     collections = list(tv_data.get("collections") or [])
-    if anime_data.get("collections"):
-        collections.insert(1, anime_data["collections"][0])
+    anime_cols = list(anime_data.get("collections") or [])
+    if len(anime_cols) >= 1:
+        collections.insert(1, anime_cols[0])
+    if len(anime_cols) >= 2:
+        collections.insert(min(4, len(collections)), anime_cols[1])
+    if movies_list:
+        collections.insert(2, {"id": "moviebox-movies", "title": "أفلام Moviebox المختارة", "items": movies_list})
 
     return {
         "featured": tv_data.get("featured"),
@@ -156,10 +190,24 @@ async def catalog() -> dict[str, object]:
     }
 
 
+@app.get("/api/movies/popular")
+async def movies_popular() -> dict[str, object]:
+    movies = await moviebox_bridge.get_popular_movies()
+    return {"results": movies}
+
+
+@app.get("/api/movie/{subject_id}")
+async def movie_details(subject_id: str) -> dict[str, object]:
+    try:
+        return await moviebox_bridge.get_movie_details(subject_id)
+    except Exception as exc:
+        raise HTTPException(status_code=404, detail=f"Movie not found: {exc}") from exc
+
+
 @app.get("/api/search")
 async def search(q: str = Query(..., min_length=1, max_length=120)) -> dict[str, object]:
     tvmaze_res, anime_res, mb_res = await asyncio.gather(
-        metadata_service.search_shows(q, limit=10),
+        metadata_service.search_shows(q, limit=12),
         anime_service.search(q),
         moviebox_bridge.search(q),
         return_exceptions=True,
@@ -182,8 +230,8 @@ async def search(q: str = Query(..., min_length=1, max_length=120)) -> dict[str,
         else:
             extra_series.append(mb)
 
-    combined = anime_items[:6] + series_items + movies + extra_series
-    return {"query": q, "results": combined[:24]}
+    combined = movies + anime_items[:8] + series_items + extra_series
+    return {"query": q, "results": combined[:32]}
 
 
 @app.get("/api/show/{tvmaze_id}")

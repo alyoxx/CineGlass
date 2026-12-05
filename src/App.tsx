@@ -1,18 +1,33 @@
-import { useEffect, useMemo, useState } from 'react';
+import { Globe, Link2 } from 'lucide-react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import { ContinueWatchingCard } from './components/ContinueWatchingCard';
 import { DetailSheet, type PlaybackStartPayload } from './components/DetailSheet';
+import { EditorialBentoSpotlight } from './components/EditorialBentoSpotlight';
 import { HeroCarousel } from './components/HeroCarousel';
+import { HorizontalShelf } from './components/HorizontalShelf';
 import { MediaCard } from './components/MediaCard';
 import { MobileBottomNav } from './components/MobileBottomNav';
 import { MobileInstallToast } from './components/MobileInstallToast';
 import { OfflineIndicator } from './components/OfflineIndicator';
+import { SpotlightSearchModal } from './components/SpotlightSearchModal';
 import { TopGlassBar, type NavSection } from './components/TopGlassBar';
+import { TopTenShelf } from './components/TopTenShelf';
+import { TunnelModal } from './components/TunnelModal';
 import { VideoPlayerModal } from './components/VideoPlayerModal';
-import type { CatalogCollection, CatalogResponse, MediaItem } from './types/media';
+import { useLanguage } from './i18n/useLanguage';
+import type {
+  CatalogCollection,
+  CatalogResponse,
+  Episode,
+  MediaItem,
+  ResolveResponse,
+} from './types/media';
 import {
-  formatPlaybackTime,
+  buildPlaybackKey,
   getContinueWatchingList,
   type PlaybackRecord,
 } from './utils/playbackProgress';
+import { getWatchlist } from './utils/watchlist';
 
 interface AnimeCatalogResponse {
   trending: MediaItem[];
@@ -21,7 +36,10 @@ interface AnimeCatalogResponse {
 }
 
 export default function App() {
+  const { lang, toggleLang, t } = useLanguage();
   const [activeSection, setActiveSection] = useState<NavSection>('discover');
+  const [searchOpen, setSearchOpen] = useState(false);
+
   const [catalog, setCatalog] = useState<CatalogResponse | null>(null);
   const [loadingCatalog, setLoadingCatalog] = useState(true);
   const [catalogError, setCatalogError] = useState<string | null>(null);
@@ -31,23 +49,48 @@ export default function App() {
   const [animeQuery, setAnimeQuery] = useState('');
   const [animeSearchResults, setAnimeSearchResults] = useState<MediaItem[] | null>(null);
 
-  const [selectedGenre, setSelectedGenre] = useState<string>('الكل');
+  const [selectedGenre, setSelectedGenre] = useState<string>('ALL');
+  const [discoverGenre, setDiscoverGenre] = useState<string>('ALL');
   const [selectedMedia, setSelectedMedia] = useState<MediaItem | null>(null);
   const [activePlayback, setActivePlayback] = useState<PlaybackStartPayload | null>(null);
   const [continueWatching, setContinueWatching] = useState<PlaybackRecord[]>([]);
+  const [watchlistItems, setWatchlistItems] = useState<MediaItem[]>([]);
 
   const [movieQuery, setMovieQuery] = useState('');
   const [movieResults, setMovieResults] = useState<MediaItem[]>([]);
+  const [popularMovies, setPopularMovies] = useState<MediaItem[]>([]);
   const [loadingMovies, setLoadingMovies] = useState(false);
+
+  const [tunnelOpen, setTunnelOpen] = useState(false);
+  const [tunnelActive, setTunnelActive] = useState(false);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setSearchOpen((prev) => !prev);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, []);
 
   useEffect(() => {
     const refreshContinue = () => setContinueWatching(getContinueWatchingList());
+    const refreshWatchlist = () => setWatchlistItems(getWatchlist());
+
     refreshContinue();
+    refreshWatchlist();
+
     window.addEventListener('cineglass:playback-updated', refreshContinue);
+    window.addEventListener('cineglass:watchlist-updated', refreshWatchlist);
     window.addEventListener('storage', refreshContinue);
+    window.addEventListener('storage', refreshWatchlist);
     return () => {
       window.removeEventListener('cineglass:playback-updated', refreshContinue);
+      window.removeEventListener('cineglass:watchlist-updated', refreshWatchlist);
       window.removeEventListener('storage', refreshContinue);
+      window.removeEventListener('storage', refreshWatchlist);
     };
   }, []);
 
@@ -56,7 +99,7 @@ export default function App() {
     setLoadingCatalog(true);
     fetch('/api/catalog')
       .then((res) => {
-        if (!res.ok) throw new Error('تعذر تحميل الكتالوج');
+        if (!res.ok) throw new Error(lang === 'ar' ? 'تعذر تحميل الكتالوج' : 'Failed to load catalog');
         return res.json();
       })
       .then((data: CatalogResponse) => {
@@ -67,7 +110,7 @@ export default function App() {
       })
       .catch((err) => {
         if (active) {
-          setCatalogError(err instanceof Error ? err.message : 'خطأ غير متوقع');
+          setCatalogError(err instanceof Error ? err.message : 'Unexpected error');
         }
       })
       .finally(() => {
@@ -77,7 +120,7 @@ export default function App() {
     return () => {
       active = false;
     };
-  }, []);
+  }, [lang]);
 
   useEffect(() => {
     if (activeSection !== 'anime' || animeCatalog) return;
@@ -96,8 +139,35 @@ export default function App() {
     };
   }, [activeSection, animeCatalog]);
 
+  useEffect(() => {
+    let active = true;
+    fetch('/api/tunnel/status')
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data: { active?: boolean } | null) => {
+        if (active && data) setTunnelActive(Boolean(data.active));
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (activeSection !== 'movies' || !catalog?.bridge_connected || popularMovies.length > 0) return;
+    let active = true;
+    fetch('/api/movies/popular')
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data: { results?: MediaItem[] } | null) => {
+        if (active && Array.isArray(data?.results)) setPopularMovies(data.results);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [activeSection, catalog?.bridge_connected, popularMovies.length]);
+
   const availableGenres = useMemo(() => {
-    if (!catalog?.trending) return ['الكل'];
+    if (!catalog?.trending) return ['ALL'];
     const counts = new Map<string, number>();
     for (const item of catalog.trending) {
       for (const g of item.genres) {
@@ -108,14 +178,43 @@ export default function App() {
       .sort((a, b) => b[1] - a[1])
       .slice(0, 6)
       .map(([g]) => g);
-    return ['الكل', ...topGenres];
+    return ['ALL', ...topGenres];
   }, [catalog]);
 
   const filteredSeries = useMemo(() => {
     const list = catalog?.trending ?? [];
-    if (selectedGenre === 'الكل') return list;
+    if (selectedGenre === 'ALL') return list;
     return list.filter((item) => item.genres.includes(selectedGenre));
   }, [catalog, selectedGenre]);
+
+  const allCatalogItems = useMemo(() => {
+    const map = new Map<string, MediaItem>();
+    for (const item of catalog?.trending ?? []) map.set(item.id, item);
+    for (const col of catalog?.collections ?? []) {
+      for (const item of col.items) map.set(item.id, item);
+    }
+    for (const item of animeCatalog?.trending ?? []) map.set(item.id, item);
+    for (const col of animeCatalog?.collections ?? []) {
+      for (const item of col.items) map.set(item.id, item);
+    }
+    return Array.from(map.values());
+  }, [catalog, animeCatalog]);
+
+  const discoverCollections = useMemo(() => {
+    const cols = catalog?.collections ?? [];
+    if (discoverGenre === 'ALL') return cols;
+    return cols
+      .map((col) => ({
+        ...col,
+        items: col.items.filter((item) => item.genres.includes(discoverGenre)),
+      }))
+      .filter((col) => col.items.length > 0);
+  }, [catalog, discoverGenre]);
+
+  const bentoSpotlightItems = useMemo(() => {
+    const list = catalog?.trending ?? [];
+    return list.slice(0, 4);
+  }, [catalog]);
 
   const handleMovieSearch = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -153,6 +252,59 @@ export default function App() {
     }
   };
 
+  const handlePlayNextEpisode = useCallback(
+    async (nextEp: Episode) => {
+      if (!activePlayback) return;
+      const targetItem = activePlayback.item;
+      let url = '';
+      if (targetItem.media_type === 'anime') {
+        const params = new URLSearchParams({
+          title: targetItem.title,
+          episode: String(nextEp.number),
+        });
+        if (targetItem.romaji_title) params.set('romaji', targetItem.romaji_title);
+        url = `/api/anime/resolve?${params.toString()}`;
+      } else {
+        const params = new URLSearchParams({
+          title: targetItem.title,
+          media_type: targetItem.media_type,
+          season: String(nextEp.season),
+          episode: String(nextEp.number),
+        });
+        if (targetItem.year) params.set('year', targetItem.year);
+        if (targetItem.subject_id) params.set('subject_id', targetItem.subject_id);
+        url = `/api/resolve?${params.toString()}`;
+      }
+
+      try {
+        const resp = await fetch(url);
+        if (!resp.ok) return;
+        const data: ResolveResponse = await resp.json();
+        if (!data.ready || data.streams.length === 0) return;
+
+        const nextKey = buildPlaybackKey(targetItem.id, nextEp.season, nextEp.number);
+        const epLabel =
+          targetItem.media_type === 'anime'
+            ? `${t('episode')} ${nextEp.number} — ${nextEp.name}`
+            : `${t('season')} ${nextEp.season} · ${t('episode')} ${nextEp.number} — ${nextEp.name}`;
+
+        setActivePlayback({
+          ...activePlayback,
+          playbackKey: nextKey,
+          season: nextEp.season,
+          episode: nextEp.number,
+          subtitle: epLabel,
+          streams: data.streams,
+          captions: data.captions,
+          still: nextEp.still || activePlayback.still,
+        });
+      } catch {
+        // Keep current playback active
+      }
+    },
+    [activePlayback, t]
+  );
+
   const heroItems = useMemo(() => {
     if (catalog?.hero_items && catalog.hero_items.length > 0) {
       return catalog.hero_items;
@@ -161,26 +313,47 @@ export default function App() {
   }, [catalog]);
 
   return (
-    <div className="min-h-screen bg-black text-zinc-100 flex flex-col">
+    <div className="min-h-screen bg-[#060608] text-zinc-100 flex flex-col">
       <TopGlassBar
         activeSection={activeSection}
         onSelectSection={setActiveSection}
-        onSelectMedia={setSelectedMedia}
+        onOpenSearch={() => setSearchOpen(true)}
       />
 
       <main className="flex-1 pb-24 md:pb-16">
-        {activeSection === 'anime' ? (
-          <section className="mx-auto w-full max-w-[1360px] px-4 sm:px-6 pt-6 sm:pt-8">
+        {activeSection === 'watchlist' ? (
+          <section className="mx-auto w-full max-w-[1360px] px-4 sm:px-6 pt-20 sm:pt-24">
+            <h1 className="font-display text-2xl sm:text-3xl font-semibold text-white">
+              {t('watchlist')}
+            </h1>
+            {watchlistItems.length === 0 ? (
+              <div className="mt-6 glass-surface rounded-3xl p-8 text-center text-sm text-zinc-400">
+                {t('emptyWatchlist')}
+              </div>
+            ) : (
+              <div className="mt-6 grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6 gap-4 sm:gap-5">
+                {watchlistItems.map((item) => (
+                  <MediaCard key={`wl-${item.id}`} item={item} onSelect={setSelectedMedia} />
+                ))}
+              </div>
+            )}
+          </section>
+        ) : activeSection === 'anime' ? (
+          <section className="mx-auto w-full max-w-[1360px] px-4 sm:px-6 pt-20 sm:pt-24">
             <div className="glass-surface rounded-3xl p-5 sm:p-7">
               <h1 className="font-display text-2xl sm:text-3xl font-semibold text-white">
-                قسم الأنمي التلقائي
+                {lang === 'ar' ? 'قسم الأنمي التلقائي' : 'Automatic Anime Hub'}
               </h1>
               <p className="mt-1.5 max-w-2xl text-xs sm:text-sm text-zinc-300 leading-relaxed">
-                بيانات وبوسترات من AniList GraphQL بدون مفتاح API، مع استخراج تلقائي للحلقات في
-                الخلفية عبر <span className="font-mono text-zinc-200">anicli-api</span>.
+                {lang === 'ar'
+                  ? 'بيانات وبوسترات من AniList GraphQL بدون مفتاح API، مع استخراج تلقائي للحلقات في الخلفية عبر anicli-api.'
+                  : 'Metadata & artwork powered by AniList GraphQL with automatic async stream extraction via anicli-api.'}
               </p>
 
-              <form onSubmit={handleAnimeSearch} className="mt-4 flex flex-col sm:flex-row gap-3 max-w-xl">
+              <form
+                onSubmit={handleAnimeSearch}
+                className="mt-4 flex flex-col sm:flex-row gap-3 max-w-xl"
+              >
                 <input
                   type="text"
                   value={animeQuery}
@@ -188,14 +361,14 @@ export default function App() {
                     setAnimeQuery(e.target.value);
                     if (!e.target.value.trim()) setAnimeSearchResults(null);
                   }}
-                  placeholder="ابحث عن أنمي: Solo Leveling, Attack on Titan, Jujutsu Kaisen..."
+                  placeholder="Solo Leveling, Attack on Titan, Jujutsu Kaisen..."
                   className="flex-1 min-h-[44px] rounded-xl bg-white/[0.06] border border-white/[0.1] px-4 py-2 text-xs sm:text-sm text-white placeholder:text-zinc-500 focus:border-amber-400/50 focus:outline-none"
                 />
                 <button
                   type="submit"
                   className="min-h-[44px] rounded-xl bg-white px-5 py-2 text-xs sm:text-sm font-semibold text-black hover:bg-zinc-200 transition-colors cursor-pointer whitespace-nowrap"
                 >
-                  بحث عن أنمي
+                  {t('searchTrigger')}
                 </button>
               </form>
             </div>
@@ -213,7 +386,7 @@ export default function App() {
               <div className="mt-8">
                 <div className="flex items-center justify-between mb-4">
                   <h2 className="font-display text-lg sm:text-xl font-semibold text-white">
-                    نتائج البحث في AniList
+                    {lang === 'ar' ? 'نتائج البحث في AniList' : 'AniList Search Results'}
                   </h2>
                   <button
                     type="button"
@@ -223,7 +396,7 @@ export default function App() {
                     }}
                     className="text-xs text-zinc-400 hover:text-white cursor-pointer"
                   >
-                    العودة للقائمة
+                    {t('clear')}
                   </button>
                 </div>
                 <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6 gap-4 sm:gap-5">
@@ -233,74 +406,98 @@ export default function App() {
                 </div>
               </div>
             ) : (
-              animeCatalog?.collections.map((col) => (
-                <div key={col.id} className="mt-8 sm:mt-10">
-                  <h2 className="font-display text-lg sm:text-xl font-semibold text-white">
-                    {col.title}
-                  </h2>
-                  <div className="mt-4 grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6 gap-4 sm:gap-5">
-                    {col.items.map((item) => (
-                      <MediaCard key={item.id} item={item} onSelect={setSelectedMedia} />
-                    ))}
-                  </div>
-                </div>
+              animeCatalog?.collections.map((col, idx) => (
+                <HorizontalShelf key={col.id} title={col.title}>
+                  {col.items.map((item) => (
+                    <div
+                      key={item.id}
+                      className={`snap-start shrink-0 ${
+                        idx === 0 ? 'w-[240px] sm:w-[285px]' : 'w-[145px] sm:w-[175px]'
+                      }`}
+                    >
+                      <MediaCard
+                        item={item}
+                        variant={idx === 0 ? 'landscape' : 'poster'}
+                        onSelect={setSelectedMedia}
+                      />
+                    </div>
+                  ))}
+                </HorizontalShelf>
               ))
             )}
           </section>
         ) : activeSection === 'movies' ? (
-          <section className="mx-auto w-full max-w-[1360px] px-4 sm:px-6 pt-6 sm:pt-8">
+          <section className="mx-auto w-full max-w-[1360px] px-4 sm:px-6 pt-20 sm:pt-24">
             <div className="glass-surface rounded-3xl p-5 sm:p-7">
               <h1 className="font-display text-2xl sm:text-3xl font-semibold text-white">
-                الأفلام عبر Moviebox-API
+                {lang === 'ar' ? 'الأفلام عبر Moviebox-API' : 'Movies via Moviebox-API'}
               </h1>
               <p className="mt-2 max-w-2xl text-xs sm:text-sm text-zinc-300 leading-relaxed">
-                ابحث عن أي فيلم لجلب البوستر والروابط والترجمات مباشرة من محرك{' '}
-                <span className="font-mono text-zinc-200">walterwhite-69/Moviebox-API</span>.
+                {lang === 'ar'
+                  ? 'ابحث عن أي فيلم لجلب البوستر والروابط والترجمات مباشرة.'
+                  : 'Search any movie to resolve artwork, direct streams, and subtitles.'}
               </p>
 
-              <form onSubmit={handleMovieSearch} className="mt-4 flex flex-col sm:flex-row gap-3 max-w-xl">
+              <form
+                onSubmit={handleMovieSearch}
+                className="mt-4 flex flex-col sm:flex-row gap-3 max-w-xl"
+              >
                 <input
                   type="text"
                   value={movieQuery}
                   onChange={(e) => setMovieQuery(e.target.value)}
-                  placeholder="مثال: Inception, Interstellar, Dune..."
+                  placeholder="Inception, Interstellar, Dune..."
                   className="flex-1 min-h-[44px] rounded-xl bg-white/[0.06] border border-white/[0.1] px-4 py-2 text-xs sm:text-sm text-white placeholder:text-zinc-500 focus:border-amber-400/50 focus:outline-none"
                 />
                 <button
                   type="submit"
                   className="min-h-[44px] rounded-xl bg-white px-5 py-2 text-xs sm:text-sm font-semibold text-black hover:bg-zinc-200 transition-colors cursor-pointer whitespace-nowrap"
                 >
-                  بحث عن فيلم
+                  {t('searchTrigger')}
                 </button>
               </form>
 
               {!catalog?.bridge_connected && (
                 <p className="mt-4 text-xs text-zinc-400 leading-relaxed">
-                  ملاحظة: خدمة Moviebox-API غير متصلة في هذه الجلسة. عند تشغيل الخادم محلياً
-                  ستظهر نتائج الأفلام وروابط البث فوراً.
+                  {lang === 'ar'
+                    ? 'ملاحظة: خدمة Moviebox-API غير متصلة في هذه الجلسة. عند تشغيل الخادم محلياً ستظهر نتائج الأفلام وروابط البث فوراً.'
+                    : 'Note: Moviebox-API bridge is offline in this preview session. It auto-starts when running locally on port 8000.'}
                 </p>
               )}
             </div>
 
             {loadingMovies ? (
-              <div className="py-16 text-center text-sm text-zinc-400">جارٍ البحث عن الأفلام...</div>
+              <div className="py-16 text-center text-sm text-zinc-400">{t('searching')}</div>
             ) : movieResults.length > 0 ? (
               <div className="mt-6 sm:mt-8 grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6 gap-4 sm:gap-5">
                 {movieResults.map((item) => (
                   <MediaCard key={item.id} item={item} onSelect={setSelectedMedia} />
                 ))}
               </div>
+            ) : popularMovies.length > 0 ? (
+              <div className="mt-8">
+                <h2 className="font-display text-lg sm:text-xl font-semibold text-white mb-4">
+                  {t('popularMovies')}
+                </h2>
+                <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6 gap-4 sm:gap-5">
+                  {popularMovies.map((item) => (
+                    <MediaCard key={item.id} item={item} onSelect={setSelectedMedia} />
+                  ))}
+                </div>
+              </div>
             ) : null}
           </section>
         ) : activeSection === 'series' ? (
-          <section className="mx-auto w-full max-w-[1360px] px-4 sm:px-6 pt-6 sm:pt-8">
+          <section className="mx-auto w-full max-w-[1360px] px-4 sm:px-6 pt-20 sm:pt-24">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
               <div>
                 <h1 className="font-display text-2xl sm:text-3xl font-semibold text-white">
-                  مكتبة المسلسلات
+                  {t('series')}
                 </h1>
                 <p className="mt-1 text-xs sm:text-sm text-zinc-400">
-                  بيانات حية ومباشرة من TVmaze API بدون الحاجة لمفتاح API
+                  {lang === 'ar'
+                    ? 'بيانات حية ومباشرة من TVmaze API بدون الحاجة لمفتاح API'
+                    : 'Live series catalog powered by keyless TVmaze API'}
                 </p>
               </div>
 
@@ -318,7 +515,7 @@ export default function App() {
                           : 'text-zinc-300 hover:text-white hover:bg-white/[0.06]'
                       }`}
                     >
-                      {genre}
+                      {genre === 'ALL' ? t('all') : genre}
                     </button>
                   );
                 })}
@@ -333,43 +530,69 @@ export default function App() {
           </section>
         ) : (
           <>
-            <HeroCarousel items={heroItems} onSelectMedia={setSelectedMedia} />
+            <HeroCarousel
+              items={heroItems}
+              onSelectMedia={setSelectedMedia}
+              onOpenTunnel={() => setTunnelOpen(true)}
+              tunnelActive={tunnelActive}
+            />
 
-            {/* Continue Watching Shelf */}
-            {continueWatching.length > 0 && (
-              <section className="mx-auto w-full max-w-[1360px] px-4 sm:px-6 mt-8 sm:mt-10">
-                <div className="flex items-baseline justify-between gap-4">
-                  <h2 className="font-display text-lg sm:text-xl font-semibold text-white">
-                    متابعة المشاهدة
-                  </h2>
-                </div>
+            <div className="mx-auto w-full max-w-[1360px] px-4 sm:px-6">
+              {/* Continue Watching Wide 16:9 Shelf */}
+              {continueWatching.length > 0 && (
+                <HorizontalShelf title={t('continueWatching')}>
+                  {continueWatching.map((rec) => (
+                    <ContinueWatchingCard
+                      key={rec.key}
+                      record={rec}
+                      onSelect={setSelectedMedia}
+                    />
+                  ))}
+                </HorizontalShelf>
+              )}
 
-                <div className="mt-3.5 grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6 gap-4 sm:gap-5">
-                  {continueWatching.slice(0, 6).map((rec) => {
-                    if (!rec.item) return null;
-                    const percent =
-                      rec.duration > 0
-                        ? Math.min(100, Math.max(5, Math.round((rec.time / rec.duration) * 100)))
-                        : 15;
-                    const label =
-                      rec.season && rec.episode
-                        ? `م${rec.season} ح${rec.episode} · ${formatPlaybackTime(rec.time)}`
-                        : `استئناف · ${formatPlaybackTime(rec.time)}`;
+              {/* Asymmetric 12-Col Bento Cinema Spotlight */}
+              {!loadingCatalog && bentoSpotlightItems.length > 0 && (
+                <EditorialBentoSpotlight
+                  title={t('editorsSpotlight')}
+                  items={bentoSpotlightItems}
+                  onSelect={setSelectedMedia}
+                />
+              )}
+
+              {/* Top 10 Ranked Showcase */}
+              {!loadingCatalog && catalog?.trending && catalog.trending.length > 0 && (
+                <TopTenShelf
+                  title={t('top10')}
+                  items={catalog.trending}
+                  onSelect={setSelectedMedia}
+                />
+              )}
+
+              {/* Interactive Mood / Genre Ribbon for Discovery Shelves */}
+              {!loadingCatalog && availableGenres.length > 1 && (
+                <div className="mt-10 flex items-center gap-1.5 overflow-x-auto border-b border-white/[0.07] pb-3 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+                  {availableGenres.map((genre) => {
+                    const active = discoverGenre === genre;
                     return (
-                      <MediaCard
-                        key={rec.key}
-                        item={rec.item}
-                        onSelect={setSelectedMedia}
-                        progressOverride={{ percent, label }}
-                      />
+                      <button
+                        key={`disc-${genre}`}
+                        type="button"
+                        onClick={() => setDiscoverGenre(genre)}
+                        className={`min-h-[38px] rounded-xl px-4 py-1.5 text-xs font-medium whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
+                          active
+                            ? 'bg-white text-black'
+                            : 'bg-white/[0.04] text-zinc-300 hover:bg-white/[0.09] hover:text-white'
+                        }`}
+                      >
+                        {genre === 'ALL' ? t('all') : genre}
+                      </button>
                     );
                   })}
                 </div>
-              </section>
-            )}
+              )}
 
-            {/* Collections */}
-            <div className="mx-auto w-full max-w-[1360px] px-4 sm:px-6">
+              {/* Alternating Landscape & Poster Horizontal Shelves */}
               {loadingCatalog ? (
                 <div className="mt-8 grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6 gap-4 sm:gap-5">
                   {Array.from({ length: 12 }).map((_, idx) => (
@@ -384,38 +607,42 @@ export default function App() {
                   {catalogError}
                 </div>
               ) : (
-                catalog?.collections.map((collection) =>
-                  collection.items.length > 0 ? (
-                    <section key={collection.id} className="mt-9 sm:mt-11">
-                      <div className="flex items-baseline justify-between gap-4">
-                        <h2 className="font-display text-lg sm:text-xl font-semibold text-white">
-                          {collection.title}
-                        </h2>
-                        <button
-                          type="button"
-                          onClick={() =>
-                            setActiveSection(
-                              collection.id.startsWith('anime') ? 'anime' : 'series'
-                            )
-                          }
-                          className="min-h-[36px] px-2 text-xs font-medium text-zinc-400 hover:text-white transition-colors cursor-pointer"
+                discoverCollections.map((collection, idx) => {
+                  const useLandscape = idx % 2 === 0;
+                  return (
+                    <HorizontalShelf
+                      key={collection.id}
+                      title={collection.title}
+                      actionLabel={t('viewAll')}
+                      onAction={() =>
+                        setActiveSection(
+                          collection.id.startsWith('anime')
+                            ? 'anime'
+                            : collection.id.startsWith('moviebox')
+                              ? 'movies'
+                              : 'series'
+                        )
+                      }
+                    >
+                      {collection.items.map((item) => (
+                        <div
+                          key={`${collection.id}-${item.id}`}
+                          className={`snap-start shrink-0 ${
+                            useLandscape
+                              ? 'w-[240px] sm:w-[285px]'
+                              : 'w-[145px] sm:w-[175px]'
+                          }`}
                         >
-                          عرض الكل
-                        </button>
-                      </div>
-
-                      <div className="mt-3.5 grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6 gap-4 sm:gap-5">
-                        {collection.items.slice(0, 6).map((item) => (
                           <MediaCard
-                            key={`${collection.id}-${item.id}`}
                             item={item}
+                            variant={useLandscape ? 'landscape' : 'poster'}
                             onSelect={setSelectedMedia}
                           />
-                        ))}
-                      </div>
-                    </section>
-                  ) : null
-                )
+                        </div>
+                      ))}
+                    </HorizontalShelf>
+                  );
+                })
               )}
             </div>
           </>
@@ -424,8 +651,31 @@ export default function App() {
 
       <footer className="border-t border-white/[0.07] py-6 pb-20 md:pb-6">
         <div className="mx-auto flex w-full max-w-[1360px] flex-wrap items-center justify-between gap-3 px-4 sm:px-6 text-xs text-zinc-500">
-          <span>CineGlass · Apple TV Frosted Glass Cinema</span>
-          <span>TVmaze API · AniList + anicli-api · walterwhite-69/Moviebox-API</span>
+          <span>CineGlass · Cinema Streaming Experience</span>
+
+          <div className="flex items-center gap-3">
+            <button
+              type="button"
+              onClick={() => setTunnelOpen(true)}
+              className={`glass-surface inline-flex min-h-[38px] items-center gap-1.5 rounded-xl px-3.5 py-1 text-xs font-medium transition-colors cursor-pointer ${
+                tunnelActive
+                  ? 'text-amber-200 border-amber-400/40 bg-amber-400/10'
+                  : 'text-zinc-200 hover:bg-white/10'
+              }`}
+            >
+              <Link2 strokeWidth={1.65} className="h-3.5 w-3.5 text-amber-300 shrink-0" />
+              <span>{t('publicAccess')}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={toggleLang}
+              className="glass-surface inline-flex min-h-[38px] items-center gap-1.5 rounded-xl px-3.5 py-1 text-xs font-medium text-zinc-200 hover:bg-white/10 transition-colors cursor-pointer"
+            >
+              <Globe strokeWidth={1.65} className="h-3.5 w-3.5 text-amber-300 shrink-0" />
+              <span>{lang === 'ar' ? 'English' : 'العربية'}</span>
+            </button>
+          </div>
         </div>
       </footer>
 
@@ -433,10 +683,24 @@ export default function App() {
       <MobileInstallToast />
       <OfflineIndicator />
 
+      <TunnelModal
+        isOpen={tunnelOpen}
+        onClose={() => setTunnelOpen(false)}
+        onStatusChange={(s) => setTunnelActive(Boolean(s.active))}
+      />
+
+      <SpotlightSearchModal
+        isOpen={searchOpen}
+        onClose={() => setSearchOpen(false)}
+        onSelectMedia={setSelectedMedia}
+      />
+
       {selectedMedia && (
         <DetailSheet
           item={selectedMedia}
+          catalogItems={allCatalogItems}
           onClose={() => setSelectedMedia(null)}
+          onSelectMedia={setSelectedMedia}
           onPlay={(playback) => setActivePlayback(playback)}
         />
       )}
@@ -453,6 +717,9 @@ export default function App() {
           streams={activePlayback.streams}
           captions={activePlayback.captions}
           poster={activePlayback.poster}
+          still={activePlayback.still}
+          episodes={activePlayback.episodes}
+          onSelectEpisode={handlePlayNextEpisode}
           onClose={() => setActivePlayback(null)}
         />
       )}
