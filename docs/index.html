@@ -4,11 +4,90 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
     <meta name="theme-color" content="#050507" />
-    <title>CineGlass — Cinema in Frosted Glass</title>
+    <title>CineGlass — Frosted Glass Local Streaming Studio &amp; Live Demo</title>
     <meta
       name="description"
-      content="Apple-inspired local streaming studio for series, anime, and films with instant Cloudflare Tunnel access."
+      content="Open-source Apple TV-inspired local streaming studio unifying TVmaze, AniList, anicli-api, Moviebox-API, and Cloudflare Tunnel in one fast PWA. Try the live demo."
     />
+    <meta
+      name="keywords"
+      content="CineGlass, self-hosted streaming, Apple TV UI, TVmaze API, AniList GraphQL, anicli-api, Moviebox-API, Cloudflare Tunnel, FastAPI streaming, React PWA, anime streaming studio"
+    />
+    <meta name="author" content="alyoxx" />
+    <meta name="robots" content="index, follow, max-image-preview:large, max-snippet:-1" />
+
+    <!-- OpenGraph Social Metadata -->
+    <meta property="og:type" content="website" />
+    <meta property="og:site_name" content="CineGlass" />
+    <meta property="og:title" content="CineGlass — Frosted Glass Local Streaming Studio" />
+    <meta
+      property="og:description"
+      content="Replace fragmented streaming subscriptions with one private frosted glass hub powered by TVmaze, AniList, Moviebox-API, and Cloudflare Tunnel."
+    />
+    <meta property="og:url" content="https://alyoxx.github.io/CineGlass/" />
+
+    <!-- Twitter / X Card -->
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:title" content="CineGlass — Frosted Glass Local Streaming Studio" />
+    <meta
+      name="twitter:description"
+      content="Local-first Apple TV-inspired streaming studio for series, anime, and films with instant Cloudflare Tunnel sharing and live browser demo."
+    />
+
+    <!-- Structured Data for Search Engines -->
+    <script type="application/ld+json">
+      {
+        "@context": "https://schema.org",
+        "@graph": [
+          {
+            "@type": "SoftwareApplication",
+            "name": "CineGlass",
+            "applicationCategory": "MultimediaApplication",
+            "operatingSystem": "macOS, Linux, Windows",
+            "softwareVersion": "1.2.0",
+            "license": "https://opensource.org/licenses/MIT",
+            "url": "https://github.com/alyoxx/CineGlass",
+            "installUrl": "https://raw.githubusercontent.com/alyoxx/CineGlass/main/install.sh",
+            "description": "Self-hosted Apple TV-inspired frosted glass media hub built with FastAPI and React 19, integrating TVmaze, AniList GraphQL, anicli-api, Moviebox-API, and Cloudflare Quick Tunnel.",
+            "offers": {
+              "@type": "Offer",
+              "price": "0",
+              "priceCurrency": "USD"
+            }
+          },
+          {
+            "@type": "FAQPage",
+            "mainEntity": [
+              {
+                "@type": "Question",
+                "name": "How do I install CineGlass?",
+                "acceptedAnswer": {
+                  "@type": "Answer",
+                  "text": "Run curl -sSL https://raw.githubusercontent.com/alyoxx/CineGlass/main/install.sh | bash in your macOS or Linux terminal, then launch the studio with the cineglass command."
+                }
+              },
+              {
+                "@type": "Question",
+                "name": "Which metadata and anime sources does CineGlass use?",
+                "acceptedAnswer": {
+                  "@type": "Answer",
+                  "text": "CineGlass queries the keyless TVmaze API for series and widescreen backdrops, AniList GraphQL for anime artwork and episodes, and local bridges for stream resolution."
+                }
+              },
+              {
+                "@type": "Question",
+                "name": "Can I access CineGlass outside my home network?",
+                "acceptedAnswer": {
+                  "@type": "Answer",
+                  "text": "Yes. CineGlass includes built-in Cloudflare Quick Tunnel integration that generates an encrypted HTTPS trycloudflare.com URL and QR code on demand."
+                }
+              }
+            ]
+          }
+        ]
+      }
+    </script>
+
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link
@@ -18,9 +97,10 @@
     <style>
       :root {
         --bg-canvas: #050507;
-        --bg-elevated: rgba(20, 22, 29, 0.68);
-        --bg-pill: rgba(16, 18, 24, 0.78);
-        --border-hairline: rgba(255, 255, 255, 0.11);
+        --bg-surface: rgba(18, 20, 26, 0.62);
+        --bg-elevated: rgba(20, 22, 30, 0.78);
+        --bg-pill: rgba(14, 16, 22, 0.82);
+        --border-hairline: rgba(255, 255, 255, 0.1);
         --border-strong: rgba(255, 255, 255, 0.22);
         --text-primary: #f5f5f7;
         --text-secondary: #a1a1aa;
@@ -32,12 +112,17 @@
         --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
         --spring-snappy: cubic-bezier(0.34, 1.56, 0.64, 1);
         --spring-smooth: cubic-bezier(0.22, 1, 0.36, 1);
+        --orbit-size: 470px;
       }
 
       *,
       *::before,
       *::after {
         box-sizing: border-box;
+      }
+
+      html {
+        scroll-behavior: smooth;
       }
 
       html,
@@ -53,21 +138,20 @@
         overflow-x: hidden;
       }
 
-      /* Subtle obsidian atmospheric ambient light */
       .ambient-glow {
         position: fixed;
         inset: 0;
         pointer-events: none;
         z-index: 0;
         background:
-          radial-gradient(64% 48% at 50% -6%, rgba(251, 191, 36, 0.085), transparent 70%),
-          radial-gradient(50% 42% at 50% 62%, rgba(255, 255, 255, 0.035), transparent 72%);
+          radial-gradient(64% 46% at 50% -4%, rgba(251, 191, 36, 0.085), transparent 70%),
+          radial-gradient(48% 36% at 50% 42%, rgba(255, 255, 255, 0.03), transparent 72%);
       }
 
       /* 1. Top Floating Dynamic Pill */
       .pill-dock {
         position: fixed;
-        top: max(18px, env(safe-area-inset-top));
+        top: max(16px, env(safe-area-inset-top));
         left: 50%;
         transform: translate3d(-50%, 0, 0);
         z-index: 40;
@@ -79,9 +163,9 @@
         pointer-events: auto;
         display: inline-grid;
         place-items: center;
-        min-width: 220px;
-        height: 44px;
-        padding: 0 18px;
+        min-width: 280px;
+        height: 46px;
+        padding: 0 14px 0 18px;
         border-radius: 999px;
       }
 
@@ -91,22 +175,21 @@
         border-radius: 999px;
         background: var(--bg-pill);
         border: 1px solid var(--border-hairline);
-        backdrop-filter: blur(24px) saturate(160%);
-        -webkit-backdrop-filter: blur(24px) saturate(160%);
+        backdrop-filter: blur(24px) saturate(165%);
+        -webkit-backdrop-filter: blur(24px) saturate(165%);
         box-shadow:
-          0 16px 40px rgba(0, 0, 0, 0.55),
+          0 16px 42px rgba(0, 0, 0, 0.58),
           inset 0 1px 0 rgba(255, 255, 255, 0.09);
         transform: scale3d(1, 1, 1);
         transition:
           transform 460ms var(--spring-snappy),
-          border-color 260ms ease,
-          background-color 260ms ease;
+          border-color 260ms ease;
         will-change: transform;
       }
 
       .dynamic-pill.is-copied .pill-bg {
-        transform: scale3d(1.18, 1.04, 1);
-        border-color: rgba(52, 211, 153, 0.38);
+        transform: scale3d(1.14, 1.04, 1);
+        border-color: rgba(52, 211, 153, 0.42);
       }
 
       .pill-state {
@@ -164,6 +247,7 @@
         font-weight: 600;
         letter-spacing: -0.01em;
         color: var(--text-primary);
+        text-decoration: none;
       }
 
       .pill-divider {
@@ -173,12 +257,35 @@
         flex-shrink: 0;
       }
 
+      .pill-demo-btn {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        height: 30px;
+        padding: 0 12px;
+        border-radius: 999px;
+        background: rgba(255, 255, 255, 0.94);
+        color: #070709;
+        font-family: var(--font-display);
+        font-size: 12px;
+        font-weight: 600;
+        text-decoration: none;
+        transition:
+          background-color 180ms ease,
+          transform 260ms var(--spring-snappy);
+      }
+
+      .pill-demo-btn:hover {
+        background: #fde68a;
+        transform: scale(1.04);
+      }
+
       .pill-github {
         display: inline-flex;
         align-items: center;
         justify-content: center;
-        width: 28px;
-        height: 28px;
+        width: 30px;
+        height: 30px;
         border-radius: 999px;
         color: var(--text-secondary);
         text-decoration: none;
@@ -194,27 +301,21 @@
         transform: scale(1.06);
       }
 
-      .pill-github:focus-visible,
-      .copy-btn:focus-visible,
-      .arc-nav-btn:focus-visible,
-      .arc-dot:focus-visible,
-      .lightbox-btn:focus-visible {
+      a:focus-visible,
+      button:focus-visible {
         outline: 2px solid var(--accent);
         outline-offset: 2px;
       }
 
-      /* Main Container */
+      /* Main Layout */
       .page-shell {
         position: relative;
         z-index: 1;
-        min-height: 100vh;
-        display: flex;
-        flex-direction: column;
-        justify-content: space-between;
-        padding: 104px 20px 36px;
+        width: 100%;
+        padding: 108px 20px 44px;
       }
 
-      /* 2. Centered Main Hero & Install Box */
+      /* 2. Centered Hero & Install Box */
       .hero {
         max-width: 780px;
         margin: 0 auto;
@@ -224,12 +325,12 @@
       .hero-title {
         margin: 0;
         font-family: var(--font-display);
-        font-size: clamp(2.35rem, 5vw, 3.85rem);
+        font-size: clamp(2.4rem, 5.2vw, 4rem);
         font-weight: 600;
         letter-spacing: -0.03em;
-        line-height: 1.08;
+        line-height: 1.06;
         text-wrap: balance;
-        background: linear-gradient(180deg, #ffffff 0%, #c7c7d1 100%);
+        background: linear-gradient(180deg, #ffffff 0%, #c4c4cf 100%);
         -webkit-background-clip: text;
         background-clip: text;
         color: transparent;
@@ -237,16 +338,15 @@
 
       .hero-subtitle {
         margin: 16px auto 0;
-        max-width: 62ch;
+        max-width: 64ch;
         font-size: clamp(0.95rem, 1.45vw, 1.1rem);
-        line-height: 1.55;
+        line-height: 1.6;
         color: var(--text-secondary);
-        font-weight: 400;
       }
 
       .install-wrap {
-        margin: 32px auto 0;
-        max-width: 670px;
+        margin: 30px auto 0;
+        max-width: 680px;
       }
 
       .install-box {
@@ -263,9 +363,7 @@
         box-shadow:
           0 24px 48px rgba(0, 0, 0, 0.48),
           inset 0 1px 0 rgba(255, 255, 255, 0.08);
-        transition:
-          border-color 220ms ease,
-          transform 320ms var(--spring-smooth);
+        transition: border-color 220ms ease;
       }
 
       .install-box:hover {
@@ -332,336 +430,428 @@
         color: #052e16;
       }
 
-      /* 3. Interactive Semi-Circular Arc Carousel */
-      .showcase-section {
-        width: 100%;
-        max-width: 1200px;
-        margin: 44px auto 0;
-      }
-
-      .arc-stage {
-        position: relative;
-        width: 100%;
-        height: 410px;
-        touch-action: pan-y;
-        user-select: none;
-        overflow: visible;
-      }
-
-      .arc-track {
-        position: relative;
-        width: 100%;
-        height: 100%;
-      }
-
-      .arc-card {
-        position: absolute;
-        top: 16px;
-        left: 50%;
-        width: min(620px, 84vw);
-        aspect-ratio: 16 / 9;
-        padding: 0;
-        border: 1px solid var(--border-hairline);
-        border-radius: 22px;
-        overflow: hidden;
-        background: #0d0e13;
-        box-shadow:
-          0 30px 64px rgba(0, 0, 0, 0.72),
-          inset 0 1px 0 rgba(255, 255, 255, 0.14);
-        cursor: pointer;
-        transform-origin: center center;
-        transition:
-          transform 560ms var(--spring-smooth),
-          opacity 420ms ease,
-          border-color 240ms ease;
-        will-change: transform, opacity;
-      }
-
-      .arc-card.is-dragging {
-        transition: none;
-      }
-
-      .arc-card.is-active {
-        border-color: rgba(255, 255, 255, 0.28);
-      }
-
-      .arc-card img {
-        display: block;
-        width: 100%;
-        height: 100%;
-        object-fit: cover;
-        pointer-events: none;
-        transition: transform 420ms var(--spring-smooth);
-      }
-
-      .arc-card.is-active:hover img {
-        transform: scale(1.025);
-      }
-
-      .arc-card-fallback {
-        position: absolute;
-        inset: 0;
-        display: none;
-        align-items: center;
-        justify-content: center;
-        flex-direction: column;
-        gap: 6px;
-        padding: 24px;
-        background: linear-gradient(135deg, #12141c 0%, #090a0f 100%);
-        color: var(--text-secondary);
-        font-size: 14px;
-      }
-
-      .arc-card.has-error .arc-card-fallback {
-        display: flex;
-      }
-
-      .arc-card-scrim {
-        position: absolute;
-        inset: 0;
-        pointer-events: none;
-        background: linear-gradient(
-          180deg,
-          rgba(0, 0, 0, 0) 58%,
-          rgba(5, 5, 7, 0.72) 100%
-        );
-        opacity: 0;
-        transition: opacity 260ms ease;
-      }
-
-      .arc-card.is-active .arc-card-scrim {
-        opacity: 1;
-      }
-
-      .arc-zoom-hint {
-        position: absolute;
-        right: 14px;
-        bottom: 14px;
-        display: inline-flex;
-        align-items: center;
-        gap: 6px;
-        padding: 7px 12px;
-        border-radius: 10px;
-        background: rgba(12, 13, 18, 0.74);
-        border: 1px solid rgba(255, 255, 255, 0.14);
-        backdrop-filter: blur(14px);
-        color: #f4f4f5;
-        font-size: 12px;
-        font-weight: 500;
-        opacity: 0;
-        transform: translate3d(0, 4px, 0);
-        transition:
-          opacity 220ms ease,
-          transform 320ms var(--spring-snappy);
-      }
-
-      .arc-card.is-active:hover .arc-zoom-hint,
-      .arc-card.is-active:focus-visible .arc-zoom-hint {
-        opacity: 1;
-        transform: translate3d(0, 0, 0);
-      }
-
-      /* Carousel Controls & Caption */
-      .arc-controls {
-        display: flex;
-        align-items: center;
-        justify-content: center;
-        gap: 18px;
-        margin-top: 4px;
-      }
-
-      .arc-nav-btn {
-        display: inline-flex;
-        align-items: center;
-        justify-content: center;
-        width: 44px;
-        height: 44px;
-        border-radius: 999px;
-        background: var(--bg-elevated);
-        border: 1px solid var(--border-hairline);
-        color: var(--text-primary);
-        backdrop-filter: blur(16px);
-        cursor: pointer;
-        transition:
-          background-color 180ms ease,
-          border-color 180ms ease,
-          transform 280ms var(--spring-snappy);
-      }
-
-      .arc-nav-btn:hover {
-        background: rgba(255, 255, 255, 0.12);
-        border-color: var(--border-strong);
-      }
-
-      .arc-nav-btn:active {
-        transform: scale(0.92);
-      }
-
-      .arc-caption {
-        min-width: 190px;
+      /* "Not anymore." + Circular Streaming Orbit */
+      .not-anymore-wrap {
+        margin: 46px auto 0;
         text-align: center;
       }
 
-      .arc-caption-title {
+      .not-anymore-text {
+        margin: 0;
         font-family: var(--font-display);
-        font-size: 15px;
+        font-size: clamp(1.75rem, 3.2vw, 2.55rem);
         font-weight: 600;
-        color: var(--text-primary);
+        letter-spacing: -0.025em;
+        background: linear-gradient(180deg, #fde68a 0%, #f59e0b 100%);
+        -webkit-background-clip: text;
+        background-clip: text;
+        color: transparent;
       }
 
-      .arc-caption-sub {
-        margin-top: 2px;
-        font-size: 12px;
+      .not-anymore-caption {
+        margin: 8px auto 0;
+        font-size: 14px;
         color: var(--text-secondary);
       }
 
-      .arc-dots {
-        display: flex;
-        align-items: center;
-        justify-content: center;
-        gap: 8px;
-        margin-top: 14px;
-      }
-
-      .arc-dot {
-        width: 24px;
-        height: 4px;
-        padding: 0;
-        border: 0;
-        border-radius: 999px;
-        background: rgba(255, 255, 255, 0.2);
-        cursor: pointer;
-        transform: scaleX(0.42);
-        transition:
-          transform 360ms var(--spring-snappy),
-          background-color 220ms ease;
-      }
-
-      .arc-dot.is-active {
-        background: #ffffff;
-        transform: scaleX(1);
-      }
-
-      /* Lightbox Modal */
-      .lightbox {
-        position: fixed;
-        inset: 0;
-        z-index: 60;
-        display: flex;
-        align-items: center;
-        justify-content: center;
-        padding: 20px;
-        background: rgba(5, 5, 7, 0.88);
-        backdrop-filter: blur(22px);
-        -webkit-backdrop-filter: blur(22px);
-        opacity: 0;
-        pointer-events: none;
-        transition: opacity 260ms var(--spring-smooth);
-      }
-
-      .lightbox.is-open {
-        opacity: 1;
-        pointer-events: auto;
-      }
-
-      .lightbox-frame {
+      .orbit-stage {
         position: relative;
-        width: min(1060px, 100%);
-        transform: translate3d(0, 14px, 0) scale(0.96);
-        transition: transform 420ms var(--spring-smooth);
+        width: var(--orbit-size);
+        height: var(--orbit-size);
+        margin: 34px auto 0;
+        display: flex;
+        align-items: center;
+        justify-content: center;
       }
 
-      .lightbox.is-open .lightbox-frame {
-        transform: translate3d(0, 0, 0) scale(1);
+      .orbit-track-outer {
+        position: absolute;
+        inset: 28px;
+        border-radius: 999px;
+        border: 1px solid rgba(255, 255, 255, 0.09);
+        background: radial-gradient(circle, rgba(255, 255, 255, 0.025) 0%, transparent 68%);
+        pointer-events: none;
       }
 
-      .lightbox-media {
-        width: 100%;
-        aspect-ratio: 16 / 9;
-        border-radius: 22px;
-        overflow: hidden;
+      .orbit-track-inner {
+        position: absolute;
+        inset: 108px;
+        border-radius: 999px;
+        border: 1px dashed rgba(255, 255, 255, 0.08);
+        pointer-events: none;
+      }
+
+      .orbit-core {
+        position: relative;
+        z-index: 3;
+        width: 152px;
+        height: 152px;
+        border-radius: 999px;
+        background: radial-gradient(circle at 35% 25%, rgba(36, 39, 52, 0.92), rgba(11, 12, 17, 0.95));
         border: 1px solid rgba(255, 255, 255, 0.16);
-        background: #0b0c10;
-        box-shadow: 0 36px 80px rgba(0, 0, 0, 0.82);
+        box-shadow:
+          0 24px 60px rgba(0, 0, 0, 0.78),
+          0 0 64px rgba(251, 191, 36, 0.12),
+          inset 0 1px 0 rgba(255, 255, 255, 0.16);
+        backdrop-filter: blur(20px);
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        text-align: center;
+        padding: 16px;
+        transition: transform 360ms var(--spring-snappy);
       }
 
-      .lightbox-media img {
-        display: block;
+      .orbit-core:hover {
+        transform: scale(1.04);
+      }
+
+      .orbit-core-title {
+        font-family: var(--font-display);
+        font-size: 18px;
+        font-weight: 600;
+        color: #ffffff;
+        letter-spacing: -0.02em;
+      }
+
+      .orbit-core-sub {
+        margin-top: 4px;
+        font-size: 11px;
+        line-height: 1.35;
+        color: var(--text-secondary);
+      }
+
+      .orbit-core-link {
+        margin-top: 10px;
+        font-size: 11px;
+        font-weight: 600;
+        color: var(--accent);
+        text-decoration: none;
+      }
+
+      .orbit-core-link:hover {
+        text-decoration: underline;
+      }
+
+      .orbit-ring {
+        position: absolute;
+        inset: 0;
+        animation: orbitSpin 42s linear infinite;
+        will-change: transform;
+      }
+
+      .orbit-stage:hover .orbit-ring,
+      .orbit-stage:hover .orbit-node-inner {
+        animation-play-state: paused;
+      }
+
+      .orbit-node {
+        position: absolute;
+        top: 50%;
+        left: 50%;
+        width: 62px;
+        height: 62px;
+        margin: -31px 0 0 -31px;
+      }
+
+      .orbit-node-inner {
         width: 100%;
         height: 100%;
-        object-fit: cover;
-      }
-
-      .lightbox-bar {
+        border-radius: 999px;
+        background: rgba(18, 20, 27, 0.88);
+        border: 1px solid rgba(255, 255, 255, 0.14);
+        backdrop-filter: blur(16px);
+        box-shadow:
+          0 12px 28px rgba(0, 0, 0, 0.65),
+          inset 0 1px 0 rgba(255, 255, 255, 0.12);
         display: flex;
         align-items: center;
-        justify-content: space-between;
-        gap: 16px;
-        margin-top: 14px;
-        padding: 0 4px;
+        justify-content: center;
+        cursor: pointer;
+        animation: orbitCounterSpin 42s linear infinite;
+        transition:
+          border-color 220ms ease,
+          background-color 220ms ease,
+          box-shadow 220ms ease;
+        will-change: transform;
       }
 
-      .lightbox-title {
-        font-family: var(--font-display);
-        font-size: 16px;
-        font-weight: 600;
-        color: var(--text-primary);
+      .orbit-node-inner:hover,
+      .orbit-node-inner.is-selected {
+        border-color: rgba(251, 191, 36, 0.55);
+        background: rgba(28, 31, 42, 0.96);
+        box-shadow:
+          0 16px 34px rgba(0, 0, 0, 0.8),
+          0 0 24px rgba(251, 191, 36, 0.18);
       }
 
-      .lightbox-desc {
-        margin-top: 2px;
+      .orbit-node-label {
+        position: absolute;
+        bottom: -22px;
+        left: 50%;
+        transform: translateX(-50%);
+        font-size: 10px;
+        font-weight: 500;
+        color: var(--text-secondary);
+        white-space: nowrap;
+        opacity: 0;
+        pointer-events: none;
+        transition: opacity 180ms ease;
+      }
+
+      .orbit-node-inner:hover .orbit-node-label,
+      .orbit-node-inner.is-selected .orbit-node-label {
+        opacity: 1;
+        color: #ffffff;
+      }
+
+      .orbit-active-caption {
+        margin: 10px auto 0;
+        min-height: 22px;
         font-size: 13px;
         color: var(--text-secondary);
       }
 
-      .lightbox-actions {
-        display: flex;
-        align-items: center;
-        gap: 8px;
-        flex-shrink: 0;
+      @keyframes orbitSpin {
+        from {
+          transform: rotate(0deg);
+        }
+        to {
+          transform: rotate(360deg);
+        }
       }
 
-      .lightbox-btn {
-        display: inline-flex;
-        align-items: center;
-        justify-content: center;
-        width: 42px;
-        height: 42px;
-        border-radius: 12px;
-        background: rgba(255, 255, 255, 0.08);
-        border: 1px solid var(--border-hairline);
+      @keyframes orbitCounterSpin {
+        from {
+          transform: rotate(0deg);
+        }
+        to {
+          transform: rotate(-360deg);
+        }
+      }
+
+      /* 3. Content Sections (Features, Architecture, Usage Policy) */
+      .content-container {
+        max-width: 1120px;
+        margin: 88px auto 0;
+      }
+
+      .section-block + .section-block {
+        margin-top: 84px;
+      }
+
+      .section-head {
+        max-width: 680px;
+      }
+
+      .section-title {
+        margin: 0;
+        font-family: var(--font-display);
+        font-size: clamp(1.55rem, 2.8vw, 2.15rem);
+        font-weight: 600;
+        letter-spacing: -0.025em;
         color: var(--text-primary);
-        cursor: pointer;
-        transition:
-          background-color 180ms ease,
-          transform 260ms var(--spring-snappy);
+        text-wrap: balance;
       }
 
-      .lightbox-btn:hover {
-        background: rgba(255, 255, 255, 0.16);
+      .section-desc {
+        margin: 10px 0 0;
+        font-size: 15px;
+        line-height: 1.65;
+        color: var(--text-secondary);
       }
 
-      .lightbox-btn:active {
-        transform: scale(0.92);
-      }
-
-      /* Quiet Footer */
-      .site-footer {
-        max-width: 1080px;
-        width: 100%;
-        margin: 48px auto 0;
-        padding-top: 20px;
-        border-top: 1px solid rgba(255, 255, 255, 0.07);
-        display: flex;
-        align-items: center;
-        justify-content: space-between;
+      .bento-grid {
+        margin-top: 28px;
+        display: grid;
+        grid-template-columns: repeat(12, minmax(0, 1fr));
         gap: 16px;
-        flex-wrap: wrap;
+      }
+
+      .bento-card {
+        grid-column: span 4;
+        padding: 24px;
+        border-radius: 22px;
+        background: var(--bg-surface);
+        border: 1px solid var(--border-hairline);
+        backdrop-filter: blur(18px);
+        transition:
+          border-color 220ms ease,
+          transform 320ms var(--spring-smooth);
+      }
+
+      .bento-card:hover {
+        border-color: var(--border-strong);
+        transform: translate3d(0, -2px, 0);
+      }
+
+      .bento-card--wide {
+        grid-column: span 6;
+      }
+
+      .bento-index {
+        font-family: var(--font-mono);
+        font-size: 12px;
+        color: var(--accent);
+        font-variant-numeric: tabular-nums;
+      }
+
+      .bento-title {
+        margin: 10px 0 0;
+        font-family: var(--font-display);
+        font-size: 18px;
+        font-weight: 600;
+        color: #ffffff;
+      }
+
+      .bento-text {
+        margin: 8px 0 0;
+        font-size: 14px;
+        line-height: 1.6;
+        color: var(--text-secondary);
+      }
+
+      .bento-meta {
+        margin: 14px 0 0;
         font-size: 12px;
         color: var(--text-muted);
       }
 
+      /* Architecture & CLI Table */
+      .arch-grid {
+        margin-top: 28px;
+        display: grid;
+        grid-template-columns: 1.15fr 1fr;
+        gap: 20px;
+        align-items: stretch;
+      }
+
+      .panel-surface {
+        padding: 26px;
+        border-radius: 22px;
+        background: var(--bg-surface);
+        border: 1px solid var(--border-hairline);
+        backdrop-filter: blur(18px);
+      }
+
+      .cli-table {
+        width: 100%;
+        border-collapse: collapse;
+        margin-top: 12px;
+      }
+
+      .cli-table tr {
+        border-bottom: 1px solid rgba(255, 255, 255, 0.07);
+      }
+
+      .cli-table tr:last-child {
+        border-bottom: 0;
+      }
+
+      .cli-table td {
+        padding: 12px 0;
+        font-size: 13px;
+        vertical-align: top;
+      }
+
+      .cli-table td:first-child {
+        font-family: var(--font-mono);
+        color: var(--accent);
+        padding-right: 14px;
+        white-space: nowrap;
+      }
+
+      .cli-table td:last-child {
+        color: var(--text-secondary);
+        line-height: 1.5;
+      }
+
+      /* Usage Policy */
+      .policy-grid {
+        margin-top: 28px;
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 16px;
+      }
+
+      .policy-item {
+        padding: 24px;
+        border-radius: 22px;
+        background: var(--bg-surface);
+        border: 1px solid var(--border-hairline);
+      }
+
+      .policy-item h3 {
+        margin: 0;
+        font-family: var(--font-display);
+        font-size: 16px;
+        font-weight: 600;
+        color: #ffffff;
+      }
+
+      .policy-item p {
+        margin: 8px 0 0;
+        font-size: 14px;
+        line-height: 1.65;
+        color: var(--text-secondary);
+      }
+
+      .policy-ar {
+        margin-top: 10px !important;
+        direction: rtl;
+        text-align: right;
+        color: #d4d4d8 !important;
+      }
+
+      /* Comprehensive Footer */
+      .site-footer {
+        max-width: 1120px;
+        margin: 92px auto 0;
+        padding: 40px 0 24px;
+        border-top: 1px solid rgba(255, 255, 255, 0.08);
+      }
+
+      .footer-grid {
+        display: grid;
+        grid-template-columns: 1.4fr 1fr 1fr 1fr;
+        gap: 32px;
+      }
+
+      .footer-brand {
+        font-family: var(--font-display);
+        font-size: 18px;
+        font-weight: 600;
+        color: #ffffff;
+      }
+
+      .footer-summary {
+        margin: 10px 0 0;
+        max-width: 34ch;
+        font-size: 13px;
+        line-height: 1.6;
+        color: var(--text-muted);
+      }
+
+      .footer-col-title {
+        margin: 0 0 12px;
+        font-family: var(--font-display);
+        font-size: 13px;
+        font-weight: 600;
+        color: var(--text-primary);
+      }
+
+      .footer-list {
+        list-style: none;
+        margin: 0;
+        padding: 0;
+        display: flex;
+        flex-direction: column;
+        gap: 9px;
+      }
+
       .footer-link {
+        font-size: 13px;
         color: var(--text-secondary);
         text-decoration: none;
         transition: color 180ms ease;
@@ -671,9 +861,42 @@
         color: #ffffff;
       }
 
-      @media (max-width: 680px) {
+      .footer-bottom {
+        margin-top: 34px;
+        padding-top: 18px;
+        border-top: 1px solid rgba(255, 255, 255, 0.06);
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        flex-wrap: wrap;
+        gap: 12px;
+        font-size: 12px;
+        color: var(--text-muted);
+      }
+
+      @media (max-width: 900px) {
+        .bento-card,
+        .bento-card--wide {
+          grid-column: span 6;
+        }
+        .arch-grid {
+          grid-template-columns: 1fr;
+        }
+        .footer-grid {
+          grid-template-columns: 1fr 1fr;
+        }
+      }
+
+      @media (max-width: 640px) {
+        :root {
+          --orbit-size: 320px;
+        }
         .page-shell {
-          padding: 90px 16px 28px;
+          padding: 94px 16px 32px;
+        }
+        .dynamic-pill {
+          min-width: 248px;
+          padding: 0 12px 0 14px;
         }
         .install-box {
           padding: 6px 6px 6px 14px;
@@ -681,23 +904,54 @@
         .install-code {
           font-size: 12px;
         }
-        .arc-stage {
-          height: 270px;
+        .orbit-track-outer {
+          inset: 18px;
         }
-        .arc-card {
-          border-radius: 16px;
+        .orbit-track-inner {
+          inset: 78px;
         }
-        .showcase-section {
-          margin-top: 32px;
+        .orbit-core {
+          width: 112px;
+          height: 112px;
+          padding: 10px;
+        }
+        .orbit-core-title {
+          font-size: 15px;
+        }
+        .orbit-core-sub {
+          font-size: 10px;
+        }
+        .orbit-node {
+          width: 46px;
+          height: 46px;
+          margin: -23px 0 0 -23px;
+        }
+        .orbit-node svg {
+          width: 20px;
+          height: 20px;
+        }
+        .bento-card,
+        .bento-card--wide {
+          grid-column: span 12;
+        }
+        .policy-grid,
+        .footer-grid {
+          grid-template-columns: 1fr;
         }
       }
 
       @media (prefers-reduced-motion: reduce) {
+        html {
+          scroll-behavior: auto;
+        }
+        .orbit-ring,
+        .orbit-node-inner {
+          animation: none !important;
+        }
         *,
         *::before,
         *::after {
           transition-duration: 0.01ms !important;
-          animation-duration: 0.01ms !important;
         }
       }
     </style>
@@ -705,17 +959,21 @@
   <body>
     <div class="ambient-glow" aria-hidden="true"></div>
 
-    <!-- 1. Floating Dynamic Pill -->
+    <!-- 1. Floating Dynamic Pill with Demo Button -->
     <header class="pill-dock">
       <div class="dynamic-pill" id="dynamicPill" role="status" aria-live="polite">
         <span class="pill-bg" aria-hidden="true"></span>
 
         <div class="pill-state pill-state--default">
           <span class="status-dot" aria-label="Live"></span>
-          <!-- EDITABLE PLACE 1 (HTML mirror): Tool / project name -->
-          <span class="pill-brand" id="pillBrand">CineGlass</span>
+          <a class="pill-brand" id="pillBrand" href="#top">CineGlass</a>
           <span class="pill-divider" aria-hidden="true"></span>
-          <!-- EDITABLE PLACE 2 (HTML mirror): GitHub repository URL -->
+          <a class="pill-demo-btn" id="pillDemoLink" href="./demo/">
+            <svg width="11" height="11" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+              <polygon points="6 3 20 12 6 21 6 3" />
+            </svg>
+            <span>Demo</span>
+          </a>
           <a
             id="pillGithubLink"
             class="pill-github"
@@ -750,225 +1008,335 @@
       </div>
     </header>
 
-    <main class="page-shell">
-      <div>
-        <!-- 2. Centered Main Section -->
-        <section class="hero">
-          <h1 class="hero-title" id="heroTitle">Cinema in Frosted Glass.</h1>
-          <p class="hero-subtitle" id="heroSubtitle">
-            Local-first streaming studio for series, anime, and films with instant Cloudflare Tunnel access.
+    <main class="page-shell" id="top">
+      <!-- 2. Centered Hero + Install Box + "Not anymore." + Circular Streaming Orbit -->
+      <section class="hero" id="install">
+        <h1 class="hero-title" id="heroTitle">Cinema in Frosted Glass.</h1>
+        <p class="hero-subtitle" id="heroSubtitle">
+          Local-first Apple TV-inspired streaming studio for series, anime, and films with instant Cloudflare Tunnel access.
+        </p>
+
+        <div class="install-wrap">
+          <div class="install-box">
+            <pre class="install-code"><span class="install-prompt" aria-hidden="true">$</span><code id="installCommandText">curl -sSL https://raw.githubusercontent.com/alyoxx/CineGlass/main/install.sh | bash</code></pre>
+            <button type="button" class="copy-btn" id="copyInstallBtn" aria-label="Copy install command">
+              <svg
+                width="15"
+                height="15"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="1.8"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+                aria-hidden="true"
+              >
+                <rect x="9" y="9" width="13" height="13" rx="2" ry="2" />
+                <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />
+              </svg>
+              <span id="copyBtnLabel">Copy</span>
+            </button>
+          </div>
+        </div>
+
+        <div class="not-anymore-wrap">
+          <p class="not-anymore-text">Not anymore.</p>
+          <p class="not-anymore-caption">
+            Ten fragmented paid subscriptions replaced by one open, self-hosted glass studio.
           </p>
 
-          <div class="install-wrap">
-            <div class="install-box">
-              <pre class="install-code"><span class="install-prompt" aria-hidden="true">$</span><code id="installCommandText">curl -sSL https://raw.githubusercontent.com/alyoxx/CineGlass/main/install.sh | bash</code></pre>
-              <button type="button" class="copy-btn" id="copyInstallBtn" aria-label="Copy install command">
-                <svg
-                  id="copyIcon"
-                  width="15"
-                  height="15"
-                  viewBox="0 0 24 24"
-                  fill="none"
-                  stroke="currentColor"
-                  stroke-width="1.8"
-                  stroke-linecap="round"
-                  stroke-linejoin="round"
-                  aria-hidden="true"
-                >
-                  <rect x="9" y="9" width="13" height="13" rx="2" ry="2" />
-                  <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />
-                </svg>
-                <span id="copyBtnLabel">Copy</span>
-              </button>
+          <div class="orbit-stage" id="orbitStage" aria-label="Revolving paid streaming services">
+            <div class="orbit-track-outer" aria-hidden="true"></div>
+            <div class="orbit-track-inner" aria-hidden="true"></div>
+
+            <div class="orbit-core">
+              <div class="orbit-core-title">CineGlass</div>
+              <div class="orbit-core-sub">One Unified Library</div>
+              <a class="orbit-core-link" href="./demo/">Launch Live Demo →</a>
+            </div>
+
+            <div class="orbit-ring" id="orbitRing"></div>
+          </div>
+
+          <p class="orbit-active-caption" id="orbitActiveCaption">
+            Hover or tap any revolving streaming service
+          </p>
+        </div>
+      </section>
+
+      <!-- 3. Detailed Project Overview & Architecture -->
+      <div class="content-container">
+        <section class="section-block" id="features">
+          <div class="section-head">
+            <h2 class="section-title">Built for speed, artwork clarity, and private streaming</h2>
+            <p class="section-desc">
+              CineGlass runs locally on Python FastAPI and React 19, aggregating live catalogs without paid API keys while wrapping playback in an Apple-grade dark frosted glass interface.
+            </p>
+          </div>
+
+          <div class="bento-grid">
+            <article class="bento-card bento-card--wide">
+              <div class="bento-index">01</div>
+              <h3 class="bento-title">Automatic Anime Hub (AniList + anicli-api)</h3>
+              <p class="bento-text">
+                Fetches high-resolution posters, widescreen episode thumbnails, studio credits, and synopsis from AniList GraphQL, then resolves streams asynchronously via anicli-api with automatic header proxying.
+              </p>
+              <p class="bento-meta">Keyless GraphQL · Async stream resolution · Episode thumbnails</p>
+            </article>
+
+            <article class="bento-card bento-card--wide">
+              <div class="bento-index">02</div>
+              <h3 class="bento-title">TVmaze Series Catalog &amp; Widescreen Backdrops</h3>
+              <p class="bento-text">
+                Pulls multi-page series catalogs, 16:9 background art, full season/episode guides, and cast profiles directly from TVmaze API with zero API key setup.
+              </p>
+              <p class="bento-meta">16:9 widescreen art · Spoiler Guard · Instant Cmd+K search</p>
+            </article>
+
+            <article class="bento-card">
+              <div class="bento-index">03</div>
+              <h3 class="bento-title">Moviebox-API Film Bridge</h3>
+              <p class="bento-text">
+                Connects automatically to walterwhite-69/Moviebox-API for direct movie posters, cast details, adaptive MP4/HLS streams, and SRT-to-WebVTT Arabic subtitle conversion.
+              </p>
+              <p class="bento-meta">CORS-free local proxy · Adaptive quality</p>
+            </article>
+
+            <article class="bento-card">
+              <div class="bento-index">04</div>
+              <h3 class="bento-title">Cloudflare Quick Tunnel + QR</h3>
+              <p class="bento-text">
+                Start an encrypted trycloudflare.com HTTPS tunnel right from the interface or CLI to access your CineGlass server safely from phones or smart TVs anywhere.
+              </p>
+              <p class="bento-meta">On-demand HTTPS · Scannable QR code</p>
+            </article>
+
+            <article class="bento-card">
+              <div class="bento-index">05</div>
+              <h3 class="bento-title">Standalone Mobile &amp; Desktop PWA</h3>
+              <p class="bento-text">
+                Install directly to iOS, Android, or desktop with service-worker caching, bilingual Arabic/English RTL/LTR switching, resume tracking, and a transparent floating mobile dock.
+              </p>
+              <p class="bento-meta">Offline cache · Arabic &amp; English · Watchlist</p>
+            </article>
+          </div>
+        </section>
+
+        <section class="section-block" id="architecture">
+          <div class="section-head">
+            <h2 class="section-title">Lightweight FastAPI engine and zero-config CLI</h2>
+            <p class="section-desc">
+              Designed for low-overhead devices and Raspberry Pi or personal workstations using pooled HTTPX async connections and in-memory TTL caching.
+            </p>
+          </div>
+
+          <div class="arch-grid">
+            <div class="panel-surface">
+              <h3 class="bento-title" style="margin-top: 0">Stack &amp; Runtime Highlights</h3>
+              <table class="cli-table">
+                <tbody>
+                  <tr>
+                    <td>Backend</td>
+                    <td>Python 3.10+, FastAPI, Uvicorn, ORJSONResponse, GZip, pooled HTTPX AsyncClient with TTL cache.</td>
+                  </tr>
+                  <tr>
+                    <td>Frontend</td>
+                    <td>React 19, TypeScript, Tailwind CSS v4, Plyr + hls.js player, Vite PWA Workbox.</td>
+                  </tr>
+                  <tr>
+                    <td>Proxy Layer</td>
+                    <td>SSRF-hardened HLS manifest rewriter, Range-aware MP4 streamer, Windows-1256 / UTF-8 SRT to VTT converter.</td>
+                  </tr>
+                  <tr>
+                    <td>Live Demo</td>
+                    <td>Pure client-side demo served at /demo connecting directly to TVmaze and AniList APIs in your browser.</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+
+            <div class="panel-surface">
+              <h3 class="bento-title" style="margin-top: 0">CLI Launcher Flags</h3>
+              <table class="cli-table">
+                <tbody>
+                  <tr>
+                    <td>cineglass</td>
+                    <td>Start the FastAPI backend + Moviebox bridge on port 8000 with local &amp; LAN URLs.</td>
+                  </tr>
+                  <tr>
+                    <td>--tunnel</td>
+                    <td>Auto-launch a public Cloudflare Quick Tunnel URL on startup.</td>
+                  </tr>
+                  <tr>
+                    <td>--port 8080</td>
+                    <td>Bind the studio server to a custom port.</td>
+                  </tr>
+                  <tr>
+                    <td>--update</td>
+                    <td>Pull the latest CineGlass &amp; Moviebox-API updates and rebuild isolated dependencies.</td>
+                  </tr>
+                </tbody>
+              </table>
             </div>
           </div>
         </section>
 
-        <!-- 3. Interactive Semi-Circular Arc Carousel -->
-        <section class="showcase-section" aria-label="Interface Showcase">
-          <div class="arc-stage" id="arcStage">
-            <div class="arc-track" id="arcTrack"></div>
+        <!-- 4. Usage Policy & Privacy (سياسة الاستخدام) -->
+        <section class="section-block" id="usage-policy">
+          <div class="section-head">
+            <h2 class="section-title">Usage Policy &amp; Transparency (سياسة الاستخدام)</h2>
+            <p class="section-desc">
+              Clear rules governing open-source usage, metadata attribution, local data privacy, and user responsibility.
+            </p>
           </div>
 
-          <div class="arc-controls">
-            <button type="button" class="arc-nav-btn" id="prevSlideBtn" aria-label="Previous screenshot">
-              <svg
-                width="18"
-                height="18"
-                viewBox="0 0 24 24"
-                fill="none"
-                stroke="currentColor"
-                stroke-width="1.8"
-                stroke-linecap="round"
-                stroke-linejoin="round"
-              >
-                <polyline points="15 18 9 12 15 6" />
-              </svg>
-            </button>
+          <div class="policy-grid">
+            <article class="policy-item" id="privacy">
+              <h3>01. No Media Hosting or Redistribution</h3>
+              <p>
+                CineGlass is an open-source client and local orchestration interface only. The project does not host, upload, store, index permanently, or distribute copyrighted video streams or media files on any central server.
+              </p>
+              <p class="policy-ar">
+                تعمل منصة CineGlass كواجهة محلية مفتوحة المصدر فقط، ولا تستضيف أو تخزّن أو تعيد بث أي ملفات فيديو أو محتوى محمي على أي خادم مركزي.
+              </p>
+            </article>
 
-            <div class="arc-caption">
-              <div class="arc-caption-title" id="captionTitle">Main Cinema View</div>
-              <div class="arc-caption-sub" id="captionSubtitle">
-                Widescreen hero showcase with frosted navigation and curated shelves
-              </div>
-            </div>
+            <article class="policy-item">
+              <h3>02. Open Metadata &amp; Third-Party Bridges</h3>
+              <p>
+                Series artwork, episode guides, and anime metadata are retrieved on demand from the public TVmaze API and AniList GraphQL API. Optional local integrations such as Moviebox-API and anicli-api run strictly on the user's own machine.
+              </p>
+              <p class="policy-ar">
+                تُجلب البوسترات وبيانات المسلسلات والأنمي مباشرةً من TVmaze API و AniList GraphQL، بينما تعمل أدوات الجلب المحلية على جهاز المستخدم وتحت مسؤوليته.
+              </p>
+            </article>
 
-            <button type="button" class="arc-nav-btn" id="nextSlideBtn" aria-label="Next screenshot">
-              <svg
-                width="18"
-                height="18"
-                viewBox="0 0 24 24"
-                fill="none"
-                stroke="currentColor"
-                stroke-width="1.8"
-                stroke-linecap="round"
-                stroke-linejoin="round"
-              >
-                <polyline points="9 18 15 12 9 6" />
-              </svg>
-            </button>
+            <article class="policy-item">
+              <h3>03. Legal Compliance &amp; User Responsibility</h3>
+              <p>
+                By installing or running CineGlass, you agree that you are solely responsible for verifying that any external URLs, third-party tools, or public tunnel links comply with your local copyright laws and service provider terms.
+              </p>
+              <p class="policy-ar">
+                يتحمل المستخدم وحده كامل المسؤولية القانونية عن استخدام الأداة أو الروابط المضافة أو ميزة النفق العام بما يتوافق مع القوانين والأنظمة المحلية في بلده.
+              </p>
+            </article>
+
+            <article class="policy-item">
+              <h3>04. Zero Telemetry &amp; Local Privacy</h3>
+              <p>
+                CineGlass contains zero analytics trackers, user accounts, or remote databases. Your watchlist, playback resume timestamps, and search history remain exclusively inside your browser storage, and Cloudflare Tunnel stays off unless manually enabled.
+              </p>
+              <p class="policy-ar">
+                لا تجمع المنصة أي بيانات تتبع أو تحليلات؛ وتُحفظ قائمة المفضلة ونقطة استئناف المشاهدة محلياً في متصفحك فقط، ولا يُفعّل رابط Cloudflare إلا بأمرك المباشر.
+              </p>
+            </article>
           </div>
-
-          <div class="arc-dots" id="arcDots" role="tablist" aria-label="Choose screenshot"></div>
         </section>
       </div>
 
+      <!-- 5. Complete Project Information Footer -->
       <footer class="site-footer">
-        <span id="footerCopyright">CineGlass · Self-Hosted Streaming Studio</span>
-        <a
-          id="footerRepoLink"
-          class="footer-link"
-          href="https://github.com/alyoxx/CineGlass"
-          target="_blank"
-          rel="noopener noreferrer"
-        >
-          GitHub Repository
-        </a>
+        <div class="footer-grid">
+          <div>
+            <div class="footer-brand" id="footerBrand">CineGlass</div>
+            <p class="footer-summary">
+              Self-hosted Apple TV-inspired frosted glass cinema studio unifying TVmaze, AniList, Moviebox-API, and Cloudflare Tunnel.
+            </p>
+          </div>
+
+          <div>
+            <h4 class="footer-col-title">Project</h4>
+            <ul class="footer-list">
+              <li><a class="footer-link" href="./demo/">Live Browser Demo (/demo)</a></li>
+              <li><a class="footer-link" href="#install">One-Line Installer</a></li>
+              <li><a class="footer-link" href="#features">Core Features</a></li>
+              <li><a class="footer-link" href="#architecture">Architecture &amp; CLI</a></li>
+            </ul>
+          </div>
+
+          <div>
+            <h4 class="footer-col-title">Resources &amp; Sources</h4>
+            <ul class="footer-list">
+              <li>
+                <a class="footer-link" id="footerRepoLink" href="https://github.com/alyoxx/CineGlass" target="_blank" rel="noopener noreferrer">
+                  GitHub Repository
+                </a>
+              </li>
+              <li>
+                <a class="footer-link" href="https://raw.githubusercontent.com/alyoxx/CineGlass/main/install.sh" target="_blank" rel="noopener noreferrer">
+                  Installer Script (install.sh)
+                </a>
+              </li>
+              <li>
+                <a class="footer-link" href="https://www.tvmaze.com/api" target="_blank" rel="noopener noreferrer">
+                  TVmaze Public API
+                </a>
+              </li>
+              <li>
+                <a class="footer-link" href="https://anilist.co" target="_blank" rel="noopener noreferrer">
+                  AniList GraphQL API
+                </a>
+              </li>
+            </ul>
+          </div>
+
+          <div>
+            <h4 class="footer-col-title">Usage Policy &amp; Legal</h4>
+            <ul class="footer-list">
+              <li><a class="footer-link" href="#usage-policy">Usage Policy (سياسة الاستخدام)</a></li>
+              <li><a class="footer-link" href="#privacy">Privacy &amp; Local Storage</a></li>
+              <li>
+                <a class="footer-link" href="https://github.com/alyoxx/CineGlass/blob/main/LICENSE" target="_blank" rel="noopener noreferrer">
+                  MIT Open Source License
+                </a>
+              </li>
+              <li>
+                <a class="footer-link" href="https://github.com/alyoxx/CineGlass/issues" target="_blank" rel="noopener noreferrer">
+                  Report an Issue
+                </a>
+              </li>
+            </ul>
+          </div>
+        </div>
+
+        <div class="footer-bottom">
+          <span id="footerCopyright">CineGlass · Open-Source MIT License</span>
+          <span>Powered by FastAPI · React 19 · TVmaze · AniList</span>
+        </div>
       </footer>
     </main>
-
-    <!-- Lightbox Modal -->
-    <div class="lightbox" id="lightbox" role="dialog" aria-modal="true" aria-label="Screenshot Preview">
-      <div class="lightbox-frame" id="lightboxFrame">
-        <div class="lightbox-media">
-          <img id="lightboxImg" src="" alt="" referrerpolicy="no-referrer" />
-        </div>
-        <div class="lightbox-bar">
-          <div>
-            <div class="lightbox-title" id="lightboxTitle"></div>
-            <div class="lightbox-desc" id="lightboxDesc"></div>
-          </div>
-          <div class="lightbox-actions">
-            <button type="button" class="lightbox-btn" id="lbPrevBtn" aria-label="Previous screenshot">
-              <svg
-                width="18"
-                height="18"
-                viewBox="0 0 24 24"
-                fill="none"
-                stroke="currentColor"
-                stroke-width="1.8"
-                stroke-linecap="round"
-                stroke-linejoin="round"
-              >
-                <polyline points="15 18 9 12 15 6" />
-              </svg>
-            </button>
-            <button type="button" class="lightbox-btn" id="lbNextBtn" aria-label="Next screenshot">
-              <svg
-                width="18"
-                height="18"
-                viewBox="0 0 24 24"
-                fill="none"
-                stroke="currentColor"
-                stroke-width="1.8"
-                stroke-linecap="round"
-                stroke-linejoin="round"
-              >
-                <polyline points="9 18 15 12 9 6" />
-              </svg>
-            </button>
-            <button type="button" class="lightbox-btn" id="lbCloseBtn" aria-label="Close preview">
-              <svg
-                width="18"
-                height="18"
-                viewBox="0 0 24 24"
-                fill="none"
-                stroke="currentColor"
-                stroke-width="1.8"
-                stroke-linecap="round"
-                stroke-linejoin="round"
-              >
-                <line x1="18" y1="6" x2="6" y2="18" />
-                <line x1="6" y1="6" x2="18" y2="18" />
-              </svg>
-            </button>
-          </div>
-        </div>
-      </div>
-    </div>
 
     <script>
       (function () {
         'use strict';
 
-        // =========================================================================
-        // CENTRAL CONFIGURATION — Update these fields to customize this promo page
-        // =========================================================================
         var SITE_CONFIG = {
           projectName: 'CineGlass',
           repoUrl: 'https://github.com/alyoxx/CineGlass',
+          demoUrl: './demo/',
           heroTitle: 'Cinema in Frosted Glass.',
           heroSubtitle:
-            'Local-first streaming studio for series, anime, and films with instant Cloudflare Tunnel access.',
+            'Local-first Apple TV-inspired streaming studio for series, anime, and films with instant Cloudflare Tunnel access.',
           installCommand:
             'curl -sSL https://raw.githubusercontent.com/alyoxx/CineGlass/main/install.sh | bash',
-          screenshots: [
-            {
-              src: './assets/main-ui-home.jpg',
-              title: 'Main Cinema View',
-              subtitle: "Frosted navigation, theatrical hero banner, Editors' Spotlight & Top 10",
-            },
-            {
-              src: './assets/main-ui-tunnel.jpg',
-              title: 'Cloudflare Tunnel & QR',
-              subtitle: 'Instant public trycloudflare.com HTTPS link with scannable QR code',
-            },
-            {
-              src: './assets/main-ui-detail.jpg',
-              title: 'Anime, Top 10 & Moviebox',
-              subtitle: 'Curated AniList anime, TVmaze series, and Moviebox cinema shelves',
-            },
-            {
-              src: './assets/main-ui-player.jpg',
-              title: 'Theatrical Adaptive Player',
-              subtitle: 'HLS & MP4 playback with subtitles, scrubber, and +85s Skip Intro',
-            },
-            {
-              src: './assets/main-ui-search.jpg',
-              title: 'Spotlight & Mobile Glass Dock',
-              subtitle: 'Quick Spotlight search paired with a transparent frosted mobile dock',
-            },
-          ],
         };
 
-        // Sync static DOM from SITE_CONFIG safely
         var safeRepoUrl = /^https:\/\//i.test(SITE_CONFIG.repoUrl)
           ? SITE_CONFIG.repoUrl
           : 'https://github.com';
 
-        document.title = SITE_CONFIG.projectName + ' — ' + SITE_CONFIG.heroTitle;
         document.getElementById('pillBrand').textContent = SITE_CONFIG.projectName;
+        document.getElementById('pillDemoLink').setAttribute('href', SITE_CONFIG.demoUrl);
         document.getElementById('pillGithubLink').setAttribute('href', safeRepoUrl);
         document.getElementById('footerRepoLink').setAttribute('href', safeRepoUrl);
+        document.getElementById('footerBrand').textContent = SITE_CONFIG.projectName;
         document.getElementById('footerCopyright').textContent =
-          SITE_CONFIG.projectName + ' · Self-Hosted Streaming Studio';
+          SITE_CONFIG.projectName + ' · Open-Source MIT License';
         document.getElementById('heroTitle').textContent = SITE_CONFIG.heroTitle;
         document.getElementById('heroSubtitle').textContent = SITE_CONFIG.heroSubtitle;
         document.getElementById('installCommandText').textContent = SITE_CONFIG.installCommand;
 
-        // =========================================================================
-        // COPY INSTALL COMMAND + DYNAMIC PILL MORPH
-        // =========================================================================
+        // Copy install command + Dynamic Pill morph
         var dynamicPill = document.getElementById('dynamicPill');
         var copyBtn = document.getElementById('copyInstallBtn');
         var copyBtnLabel = document.getElementById('copyBtnLabel');
@@ -990,13 +1358,10 @@
         }
 
         function triggerCopyFeedback() {
-          if (copyResetTimer) {
-            window.clearTimeout(copyResetTimer);
-          }
+          if (copyResetTimer) window.clearTimeout(copyResetTimer);
           dynamicPill.classList.add('is-copied');
           copyBtn.classList.add('is-done');
           copyBtnLabel.textContent = 'Copied';
-
           copyResetTimer = window.setTimeout(function () {
             dynamicPill.classList.remove('is-copied');
             copyBtn.classList.remove('is-done');
@@ -1020,270 +1385,114 @@
           }
         });
 
-        // =========================================================================
-        // SEMI-CIRCULAR ARC CAROUSEL + LIGHTBOX
-        // =========================================================================
-        var slides = SITE_CONFIG.screenshots;
-        var activeIndex = 0;
-        var dragOffsetPx = 0;
-        var isDragging = false;
-        var dragStartX = 0;
-        var dragMoved = false;
+        // Circular Orbit of Paid Movie, Series & Anime Platforms
+        var PLATFORMS = [
+          {
+            name: 'Netflix',
+            note: 'Replaced costly multi-screen plans with unified series & film discovery.',
+            svg: '<svg width="24" height="24" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M7 3h3.2l3.8 10.6V3H17v18h-3.1L10 10.2V21H7V3z" fill="#E50914"/></svg>',
+          },
+          {
+            name: 'Apple TV+',
+            note: 'Inspired by Apple TV frosted glass surfaces — running locally at zero monthly cost.',
+            svg: '<svg width="24" height="24" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M15.8 7.5c.7-.9 1.2-2.1 1-3.3-1 .1-2.2.7-2.9 1.6-.6.7-1.2 1.9-1 3.1 1.1.1 2.2-.5 2.9-1.4zm2.4 8.7c-.4 1-.9 1.9-1.6 2.7-.7.8-1.4 1.3-2.2 1.3-.8 0-1.2-.5-2.2-.5-1.1 0-1.5.5-2.3.5-.8 0-1.6-.6-2.3-1.4-1.6-1.9-2.8-5.3-1.2-7.6.8-1.1 2-1.8 3.2-1.8 1 0 1.8.6 2.4.6.6 0 1.6-.7 2.8-.6.5 0 1.9.2 2.8 1.5-.1.1-1.7 1-1.7 3 0 2.3 2 3.1 2.3 3.3z" fill="#F5F5F7"/></svg>',
+          },
+          {
+            name: 'Disney+',
+            note: 'Family adventures, animation, and sci-fi sagas indexed cleanly in one catalog.',
+            svg: '<svg width="24" height="24" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M4 15.5C6.8 9.2 13.8 6.5 20 10.2" stroke="#38BDF8" stroke-width="2" stroke-linecap="round"/><path d="M12 10v6M9 13h6" stroke="#E0F2FE" stroke-width="2" stroke-linecap="round"/></svg>',
+          },
+          {
+            name: 'Max',
+            note: 'Prestige drama & sci-fi series metadata paired with widescreen backdrops.',
+            svg: '<svg width="24" height="24" viewBox="0 0 24 24" fill="none" aria-hidden="true"><circle cx="12" cy="12" r="7.5" stroke="#3B82F6" stroke-width="2"/><circle cx="12" cy="12" r="2.8" fill="#60A5FA"/></svg>',
+          },
+          {
+            name: 'Prime Video',
+            note: 'Movies & originals searchable instantly via Spotlight without subscription silos.',
+            svg: '<svg width="24" height="24" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M5 12.5c4.2 3.2 9.4 3.2 13.6 0" stroke="#00A8E1" stroke-width="2.2" stroke-linecap="round"/><path d="M16.5 10.6l2.5 1.8-1.4 2.7" stroke="#00A8E1" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+          },
+          {
+            name: 'Crunchyroll',
+            note: 'Automated AniList & anicli-api engine brings subbed anime with episode stills.',
+            svg: '<svg width="24" height="24" viewBox="0 0 24 24" fill="none" aria-hidden="true"><circle cx="12" cy="12" r="8" fill="#F47521"/><circle cx="13.8" cy="12" r="3.6" fill="#09090B"/></svg>',
+          },
+          {
+            name: 'Hulu',
+            note: 'Next-day series episodes organized cleanly by season with Spoiler Guard.',
+            svg: '<svg width="24" height="24" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M7 6v12M7 13.5c0-2 1.4-3.2 3.2-3.2 1.9 0 3.3 1.2 3.3 3.2V18M17 10.5V18" stroke="#1CE783" stroke-width="2.4" stroke-linecap="round"/></svg>',
+          },
+          {
+            name: 'Paramount+',
+            note: 'Star-arc cinema classics and live shows unified under one glass player.',
+            svg: '<svg width="24" height="24" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M6 16.5L12 7l6 9.5H6z" stroke="#38BDF8" stroke-width="2" stroke-linejoin="round"/><path d="M4.5 11.5a8 8 0 0 1 15 0" stroke="#60A5FA" stroke-width="1.6" stroke-linecap="round" stroke-dasharray="2 3"/></svg>',
+          },
+          {
+            name: 'Shahid',
+            note: 'Full native Arabic RTL experience built in alongside English support.',
+            svg: '<svg width="24" height="24" viewBox="0 0 24 24" fill="none" aria-hidden="true"><rect x="7" y="7" width="10" height="10" rx="2.5" transform="rotate(45 12 12)" stroke="#00D287" stroke-width="2"/><circle cx="12" cy="12" r="2.2" fill="#00D287"/></svg>',
+          },
+          {
+            name: 'Peacock',
+            note: 'Curated collections and Continue Watching progress synced locally in your browser.',
+            svg: '<svg width="24" height="24" viewBox="0 0 24 24" fill="none" aria-hidden="true"><circle cx="8" cy="9" r="1.8" fill="#FACC15"/><circle cx="12" cy="7" r="1.8" fill="#34D399"/><circle cx="16" cy="9" r="1.8" fill="#38BDF8"/><circle cx="9.5" cy="14" r="1.8" fill="#FB7185"/><circle cx="14.5" cy="14" r="1.8" fill="#A78BFA"/></svg>',
+          },
+        ];
 
-        var arcStage = document.getElementById('arcStage');
-        var arcTrack = document.getElementById('arcTrack');
-        var arcDots = document.getElementById('arcDots');
-        var captionTitle = document.getElementById('captionTitle');
-        var captionSubtitle = document.getElementById('captionSubtitle');
-        var prevSlideBtn = document.getElementById('prevSlideBtn');
-        var nextSlideBtn = document.getElementById('nextSlideBtn');
+        var orbitRing = document.getElementById('orbitRing');
+        var orbitStage = document.getElementById('orbitStage');
+        var orbitCaption = document.getElementById('orbitActiveCaption');
+        var nodeBtns = [];
 
-        var lightbox = document.getElementById('lightbox');
-        var lightboxImg = document.getElementById('lightboxImg');
-        var lightboxTitle = document.getElementById('lightboxTitle');
-        var lightboxDesc = document.getElementById('lightboxDesc');
-        var lbPrevBtn = document.getElementById('lbPrevBtn');
-        var lbNextBtn = document.getElementById('lbNextBtn');
-        var lbCloseBtn = document.getElementById('lbCloseBtn');
+        function buildOrbit() {
+          PLATFORMS.forEach(function (plat, idx) {
+            var node = document.createElement('div');
+            node.className = 'orbit-node';
 
-        var cardEls = [];
-        var dotEls = [];
+            var inner = document.createElement('button');
+            inner.type = 'button';
+            inner.className = 'orbit-node-inner';
+            inner.setAttribute('aria-label', plat.name);
+            inner.innerHTML = plat.svg;
 
-        function buildCarousel() {
-          slides.forEach(function (slide, idx) {
-            var card = document.createElement('button');
-            card.type = 'button';
-            card.className = 'arc-card';
-            card.setAttribute('aria-label', slide.title + ' — preview');
+            var label = document.createElement('span');
+            label.className = 'orbit-node-label';
+            label.textContent = plat.name;
+            inner.appendChild(label);
 
-            var img = document.createElement('img');
-            img.src = slide.src;
-            img.alt = slide.title;
-            img.loading = idx === 0 ? 'eager' : 'lazy';
-            img.referrerPolicy = 'no-referrer';
-            img.addEventListener('error', function () {
-              card.classList.add('has-error');
+            inner.addEventListener('mouseenter', function () {
+              orbitCaption.textContent = plat.name + ' — ' + plat.note;
+            });
+            inner.addEventListener('click', function () {
+              nodeBtns.forEach(function (b) {
+                b.classList.remove('is-selected');
+              });
+              inner.classList.add('is-selected');
+              orbitCaption.textContent = plat.name + ' — ' + plat.note;
             });
 
-            var fallback = document.createElement('div');
-            fallback.className = 'arc-card-fallback';
-            var fbTitle = document.createElement('strong');
-            fbTitle.textContent = slide.title;
-            var fbPath = document.createElement('span');
-            fbPath.textContent = slide.src;
-            fallback.appendChild(fbTitle);
-            fallback.appendChild(fbPath);
-
-            var scrim = document.createElement('div');
-            scrim.className = 'arc-card-scrim';
-
-            var hint = document.createElement('div');
-            hint.className = 'arc-zoom-hint';
-            hint.textContent = 'Expand preview';
-
-            card.appendChild(img);
-            card.appendChild(fallback);
-            card.appendChild(scrim);
-            card.appendChild(hint);
-
-            card.addEventListener('click', function () {
-              if (dragMoved) return;
-              if (idx === activeIndex) {
-                openLightbox(idx);
-              } else {
-                setActive(idx);
-              }
-            });
-
-            arcTrack.appendChild(card);
-            cardEls.push(card);
-
-            var dot = document.createElement('button');
-            dot.type = 'button';
-            dot.className = 'arc-dot';
-            dot.setAttribute('role', 'tab');
-            dot.setAttribute('aria-label', slide.title);
-            dot.addEventListener('click', function () {
-              setActive(idx);
-            });
-            arcDots.appendChild(dot);
-            dotEls.push(dot);
+            node.appendChild(inner);
+            orbitRing.appendChild(node);
+            nodeBtns.push(inner);
           });
         }
 
-        function signedCircularOffset(index, active, total) {
-          var diff = index - active;
-          var half = total / 2;
-          if (diff > half) diff -= total;
-          if (diff < -half) diff += total;
-          return diff;
-        }
-
-        function renderArc() {
-          var total = slides.length;
-          var vw = window.innerWidth || 1280;
-          var radiusX = vw < 680 ? vw * 0.72 : Math.min(vw * 0.68, 840);
-          var radiusY = vw < 680 ? 150 : 230;
-          var dragFactor = dragOffsetPx / Math.max(220, vw * 0.28);
-
-          cardEls.forEach(function (card, idx) {
-            var d = signedCircularOffset(idx, activeIndex, total) + dragFactor;
-            var absD = Math.abs(d);
-            var theta = d * 0.43; // ~24.6 deg step along semi-circular arc
-            var x = Math.sin(theta) * radiusX;
-            var y = (1 - Math.cos(theta)) * radiusY;
-            var rotate = d * 11;
-            var scale = Math.max(0.64, 1 - absD * 0.14);
-            var opacity = absD > 2.35 ? 0 : Math.max(0, 1 - absD * 0.3);
-            var z = 30 - Math.round(absD * 6);
-
-            card.style.zIndex = String(z);
-            card.style.opacity = String(opacity);
-            card.style.pointerEvents = absD > 2.1 ? 'none' : 'auto';
-            card.style.transform =
-              'translate3d(calc(-50% + ' +
-              x.toFixed(1) +
-              'px), ' +
-              y.toFixed(1) +
-              'px, 0) rotate(' +
-              rotate.toFixed(2) +
-              'deg) scale(' +
-              scale.toFixed(3) +
-              ')';
-
-            if (idx === activeIndex && !isDragging) {
-              card.classList.add('is-active');
-            } else {
-              card.classList.remove('is-active');
-            }
-          });
-
-          dotEls.forEach(function (dot, idx) {
-            var isCur = idx === activeIndex;
-            dot.classList.toggle('is-active', isCur);
-            dot.setAttribute('aria-selected', isCur ? 'true' : 'false');
-          });
-
-          var current = slides[activeIndex];
-          captionTitle.textContent = current.title;
-          captionSubtitle.textContent = current.subtitle;
-
-          if (lightbox.classList.contains('is-open')) {
-            syncLightboxContent();
+        function layoutOrbitNodes() {
+          var size = orbitStage.clientWidth || 470;
+          var radius = size * 0.44;
+          var nodes = orbitRing.children;
+          var total = nodes.length;
+          for (var i = 0; i < total; i++) {
+            var angle = (i / total) * Math.PI * 2 - Math.PI / 2;
+            var x = Math.cos(angle) * radius;
+            var y = Math.sin(angle) * radius;
+            nodes[i].style.transform = 'translate3d(' + x.toFixed(1) + 'px, ' + y.toFixed(1) + 'px, 0)';
           }
         }
 
-        function setActive(index) {
-          var total = slides.length;
-          activeIndex = ((index % total) + total) % total;
-          dragOffsetPx = 0;
-          renderArc();
-        }
-
-        function syncLightboxContent() {
-          var current = slides[activeIndex];
-          lightboxImg.src = current.src;
-          lightboxImg.alt = current.title;
-          lightboxTitle.textContent = current.title;
-          lightboxDesc.textContent = current.subtitle;
-        }
-
-        function openLightbox(index) {
-          if (typeof index === 'number') {
-            activeIndex = index;
-          }
-          syncLightboxContent();
-          lightbox.classList.add('is-open');
-          lbCloseBtn.focus();
-        }
-
-        function closeLightbox() {
-          lightbox.classList.remove('is-open');
-        }
-
-        prevSlideBtn.addEventListener('click', function () {
-          setActive(activeIndex - 1);
-        });
-
-        nextSlideBtn.addEventListener('click', function () {
-          setActive(activeIndex + 1);
-        });
-
-        lbPrevBtn.addEventListener('click', function () {
-          setActive(activeIndex - 1);
-        });
-
-        lbNextBtn.addEventListener('click', function () {
-          setActive(activeIndex + 1);
-        });
-
-        lbCloseBtn.addEventListener('click', closeLightbox);
-
-        lightbox.addEventListener('click', function (e) {
-          if (e.target === lightbox) {
-            closeLightbox();
-          }
-        });
-
-        window.addEventListener('keydown', function (e) {
-          if (e.key === 'Escape' && lightbox.classList.contains('is-open')) {
-            closeLightbox();
-          } else if (e.key === 'ArrowLeft') {
-            setActive(activeIndex - 1);
-          } else if (e.key === 'ArrowRight') {
-            setActive(activeIndex + 1);
-          }
-        });
-
-        // Pointer swipe / drag along arc
-        arcStage.addEventListener('pointerdown', function (e) {
-          if (e.button !== 0 && e.pointerType === 'mouse') return;
-          isDragging = true;
-          dragMoved = false;
-          dragStartX = e.clientX;
-          dragOffsetPx = 0;
-          cardEls.forEach(function (c) {
-            c.classList.add('is-dragging');
-          });
-        });
-
-        window.addEventListener('pointermove', function (e) {
-          if (!isDragging) return;
-          var delta = e.clientX - dragStartX;
-          if (Math.abs(delta) > 8) {
-            dragMoved = true;
-          }
-          dragOffsetPx = delta;
-          renderArc();
-        });
-
-        function finishDrag() {
-          if (!isDragging) return;
-          isDragging = false;
-          cardEls.forEach(function (c) {
-            c.classList.remove('is-dragging');
-          });
-
-          if (dragOffsetPx > 56) {
-            setActive(activeIndex - 1);
-          } else if (dragOffsetPx < -56) {
-            setActive(activeIndex + 1);
-          } else {
-            dragOffsetPx = 0;
-            renderArc();
-          }
-
-          window.setTimeout(function () {
-            dragMoved = false;
-          }, 40);
-        }
-
-        window.addEventListener('pointerup', finishDrag);
-        window.addEventListener('pointercancel', finishDrag);
-        window.addEventListener('resize', renderArc);
-
-        buildCarousel();
-        renderArc();
+        buildOrbit();
+        layoutOrbitNodes();
+        window.addEventListener('resize', layoutOrbitNodes);
       })();
     </script>
   </body>

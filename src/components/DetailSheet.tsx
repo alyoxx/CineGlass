@@ -1,4 +1,6 @@
 import {
+  ArrowLeft,
+  ArrowRight,
   Bookmark,
   Check,
   ChevronDown,
@@ -8,9 +10,8 @@ import {
   Play,
   RotateCcw,
   SlidersHorizontal,
-  X,
 } from 'lucide-react';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { useLanguage } from '../i18n/useLanguage';
 import type {
   Episode,
@@ -98,10 +99,9 @@ export function DetailSheet({
   });
   const [revealedKeys, setRevealedKeys] = useState<Record<string, boolean>>({});
 
-  // Mobile bottom-sheet swipe-down-to-dismiss state
-  const scrollContainerRef = useRef<HTMLDivElement>(null);
-  const touchStartYRef = useRef<number | null>(null);
-  const [dragY, setDragY] = useState(0);
+  useEffect(() => {
+    window.scrollTo({ top: 0, behavior: 'auto' });
+  }, [item.id]);
 
   useEffect(() => {
     setBookmarked(isInWatchlist(item.id));
@@ -112,17 +112,12 @@ export function DetailSheet({
   }, [item.id, item.media_type]);
 
   useEffect(() => {
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
-    };
     const onProgressChange = () => setProgressTick((n) => n + 1);
-    window.addEventListener('keydown', onKeyDown);
     window.addEventListener('cineglass:playback-updated', onProgressChange);
     return () => {
-      window.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('cineglass:playback-updated', onProgressChange);
     };
-  }, [onClose]);
+  }, []);
 
   useEffect(() => {
     const endpoint =
@@ -364,92 +359,65 @@ export function DetailSheet({
   }
 
   return (
-    <div
-      ref={scrollContainerRef}
-      role="dialog"
-      aria-modal="true"
-      aria-label={display.title}
-      onClick={onClose}
-      className="fixed inset-0 z-40 overflow-y-auto bg-black/88 backdrop-blur-xl pt-8 sm:p-6 md:p-8"
-    >
-      <div
-        onClick={(e) => e.stopPropagation()}
-        onTouchStart={(e) => {
-          if (scrollContainerRef.current && scrollContainerRef.current.scrollTop <= 2) {
-            touchStartYRef.current = e.touches[0].clientY;
-          } else {
-            touchStartYRef.current = null;
-          }
-        }}
-        onTouchMove={(e) => {
-          if (touchStartYRef.current === null) return;
-          const delta = e.touches[0].clientY - touchStartYRef.current;
-          if (delta > 0) {
-            setDragY(Math.min(delta, 240));
-          }
-        }}
-        onTouchEnd={() => {
-          if (dragY > 95) {
-            setDragY(0);
-            onClose();
-          } else {
-            setDragY(0);
-          }
-          touchStartYRef.current = null;
-        }}
-        style={dragY > 0 ? { transform: `translateY(${dragY}px)` } : undefined}
-        className="glass-surface relative mx-auto min-h-[calc(100vh-2rem)] sm:min-h-0 w-full max-w-[1120px] overflow-hidden rounded-t-3xl sm:rounded-3xl shadow-2xl shadow-black/80 transition-transform duration-150"
-      >
-        {/* Mobile bottom-sheet drag handle */}
+    <article aria-label={display.title} className="w-full bg-[#060608]">
+      {/* Full-Bleed Cinema Hero Backdrop */}
+      <div className="relative w-full min-h-[340px] sm:min-h-[440px] lg:min-h-[500px] overflow-hidden bg-black">
+        <img
+          src={bannerUrl}
+          alt=""
+          aria-hidden="true"
+          referrerPolicy="no-referrer"
+          onError={(e) => {
+            e.currentTarget.src = HERO_FALLBACK;
+          }}
+          className="absolute inset-0 h-full w-full object-cover object-center opacity-60 scale-[1.02]"
+        />
         <div
           aria-hidden="true"
-          className="sm:hidden absolute top-2.5 inset-x-0 z-20 flex justify-center pointer-events-none"
-        >
-          <span className="h-1 w-10 rounded-full bg-white/30" />
-        </div>
+          className="pointer-events-none absolute inset-0 bg-gradient-to-t from-[#060608] via-[#060608]/65 to-black/45"
+        />
+        <div
+          aria-hidden="true"
+          className={`pointer-events-none absolute inset-0 ${
+            lang === 'ar'
+              ? 'bg-gradient-to-l from-[#060608]/85 via-transparent to-transparent'
+              : 'bg-gradient-to-r from-[#060608]/85 via-transparent to-transparent'
+          }`}
+        />
 
-        {/* Atmospheric blurred backdrop header */}
-        <div className="relative h-48 sm:h-64 w-full overflow-hidden bg-black">
-          <img
-            src={bannerUrl}
-            alt=""
-            aria-hidden="true"
-            referrerPolicy="no-referrer"
-            onError={(e) => {
-              e.currentTarget.src = HERO_FALLBACK;
-            }}
-            className="h-full w-full object-cover opacity-55 scale-105"
-          />
-          <div
-            aria-hidden="true"
-            className="absolute inset-0 bg-gradient-to-t from-[#060608] via-[#060608]/70 to-black/25"
-          />
+        {/* Back Navigation Bar positioned cleanly under TopGlassBar */}
+        <div className="relative z-10 mx-auto w-full max-w-[1360px] px-4 sm:px-6 pt-18 sm:pt-22">
           <button
             type="button"
             onClick={onClose}
-            aria-label={t('close')}
-            className="glass-elevated absolute end-4 top-4 sm:end-5 sm:top-5 flex min-h-[42px] items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs sm:text-sm font-medium text-zinc-100 hover:bg-white/15 transition-colors cursor-pointer"
+            aria-label={t('back')}
+            className="glass-elevated inline-flex min-h-[42px] items-center gap-2 rounded-xl px-4 py-2 text-xs sm:text-sm font-medium text-zinc-100 hover:bg-white/15 transition-colors cursor-pointer"
           >
-            <X strokeWidth={1.65} className="h-4 w-4" />
-            <span>{t('close')}</span>
+            {lang === 'ar' ? (
+              <ArrowRight strokeWidth={1.65} className="h-4 w-4 shrink-0" />
+            ) : (
+              <ArrowLeft strokeWidth={1.65} className="h-4 w-4 shrink-0" />
+            )}
+            <span>{t('back')}</span>
           </button>
         </div>
+      </div>
 
-        {/* Main Content */}
-        <div className="relative -mt-20 sm:-mt-24 px-4 pb-12 sm:px-10">
-          <div className="flex flex-col md:flex-row gap-5 sm:gap-8 items-start">
-            {/* Poster */}
-            <div className="w-28 sm:w-44 shrink-0 overflow-hidden rounded-2xl border border-white/15 bg-zinc-900 shadow-2xl">
-              <img
-                src={posterUrl}
-                alt={display.title}
-                referrerPolicy="no-referrer"
-                onError={(e) => {
-                  e.currentTarget.src = POSTER_FALLBACK;
-                }}
-                className="aspect-[2/3] w-full object-cover"
-              />
-            </div>
+      {/* Main Page Content */}
+      <div className="relative z-10 mx-auto -mt-36 sm:-mt-44 w-full max-w-[1360px] px-4 pb-12 sm:px-6">
+        <div className="flex flex-col md:flex-row gap-6 sm:gap-9 items-start">
+          {/* Poster */}
+          <div className="w-32 sm:w-48 lg:w-52 shrink-0 overflow-hidden rounded-2xl border border-white/15 bg-zinc-900 shadow-2xl shadow-black/80">
+            <img
+              src={posterUrl}
+              alt={display.title}
+              referrerPolicy="no-referrer"
+              onError={(e) => {
+                e.currentTarget.src = POSTER_FALLBACK;
+              }}
+              className="aspect-[2/3] w-full object-cover"
+            />
+          </div>
 
             {/* Metadata & Actions */}
             <div className="flex-1 min-w-0 md:pt-10 w-full">
@@ -843,7 +811,6 @@ export function DetailSheet({
             </div>
           )}
         </div>
-      </div>
-    </div>
+      </article>
   );
 }

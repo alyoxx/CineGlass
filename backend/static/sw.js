@@ -87,13 +87,43 @@ define(['./workbox-b1bafff1'], (function (workbox) { 'use strict';
     "revision": "1416afe6e91d4dad086f6c82f2b01637"
   }, {
     "url": "index.html",
-    "revision": "9ac63488be049d3434195c78cec54b1d"
+    "revision": "b5951301c521902ab6bef08765557a06"
   }, {
     "url": "icon.svg",
     "revision": "016e9910fce0ca3a1e87c59f4745b354"
   }, {
     "url": "apple-touch-icon.png",
     "revision": "82c7e97c36b2d8d2b2c7a362f6f14fbd"
+  }, {
+    "url": "src/assets/images/ui_video_player_1796461057000.jpg",
+    "revision": "b915cb515815edfeda0a5eb6962d3ce3"
+  }, {
+    "url": "src/assets/images/ui_tunnel_modal_1796461054435.jpg",
+    "revision": "f9dd2ae3c2c1126ac8be002f52e8a5b9"
+  }, {
+    "url": "src/assets/images/ui_spotlight_search_1796461057381.jpg",
+    "revision": "0ef734cf0ccea6a210a4401991cd30b5"
+  }, {
+    "url": "src/assets/images/ui_home_carousel_1796461054802.jpg",
+    "revision": "376f551d954e00d31aaf9c8ec420d90a"
+  }, {
+    "url": "src/assets/images/ui_detail_episodes_1796461056447.jpg",
+    "revision": "a8a694b7493fbae48d6b71e299cb11ba"
+  }, {
+    "url": "src/assets/images/promo_tunnel_access_1796463209178.jpg",
+    "revision": "9996194aa5a80fccc16c5913a36507ec"
+  }, {
+    "url": "src/assets/images/promo_search_mobile_1796463212467.jpg",
+    "revision": "7ae0f7bd60e76e8bad925cc20a9dc380"
+  }, {
+    "url": "src/assets/images/promo_hero_showcase_1796463207676.jpg",
+    "revision": "3e83b0106882ca6d77cc2837d0281634"
+  }, {
+    "url": "src/assets/images/promo_cinema_player_1796463212480.jpg",
+    "revision": "eb370ae17f586ca46653f9b984fb7a61"
+  }, {
+    "url": "src/assets/images/promo_anime_series_1796463211942.jpg",
+    "revision": "359fc1b49563f878b1d861e98384dbb2"
   }, {
     "url": "src/assets/images/cineglass_poster_fallback_1796438086924.jpg",
     "revision": "7e3e9e69c7e8eb545e5e1425718963fd"
@@ -104,13 +134,16 @@ define(['./workbox-b1bafff1'], (function (workbox) { 'use strict';
     "url": "assets/workbox-window.prod.es5-Bd17z0YL.js",
     "revision": null
   }, {
-    "url": "assets/index-OvZW4PdJ.js",
+    "url": "assets/index-BpF7orbd.css",
     "revision": null
   }, {
-    "url": "assets/index-DFmB2d38.css",
+    "url": "assets/index-2EbDMdYH.js",
     "revision": null
   }, {
     "url": "assets/aistudio/image_c358795f.png",
+    "revision": null
+  }, {
+    "url": "assets/aistudio/image_afefd82a.png",
     "revision": null
   }, {
     "url": "assets/aistudio/image_42c132d7.png",

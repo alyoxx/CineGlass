@@ -312,16 +312,29 @@ export default function App() {
     return catalog?.featured ? [catalog.featured] : [];
   }, [catalog]);
 
+  const handleSelectSection = useCallback((section: NavSection) => {
+    setSelectedMedia(null);
+    setActiveSection(section);
+  }, []);
+
   return (
     <div className="min-h-screen bg-[#060608] text-zinc-100 flex flex-col">
       <TopGlassBar
         activeSection={activeSection}
-        onSelectSection={setActiveSection}
+        onSelectSection={handleSelectSection}
         onOpenSearch={() => setSearchOpen(true)}
       />
 
       <main className="flex-1 pb-24 md:pb-16">
-        {activeSection === 'watchlist' ? (
+        {selectedMedia ? (
+          <DetailSheet
+            item={selectedMedia}
+            catalogItems={allCatalogItems}
+            onClose={() => setSelectedMedia(null)}
+            onSelectMedia={setSelectedMedia}
+            onPlay={(playback) => setActivePlayback(playback)}
+          />
+        ) : activeSection === 'watchlist' ? (
           <section className="mx-auto w-full max-w-[1360px] px-4 sm:px-6 pt-20 sm:pt-24">
             <h1 className="font-display text-2xl sm:text-3xl font-semibold text-white">
               {t('watchlist')}
@@ -679,7 +692,7 @@ export default function App() {
         </div>
       </footer>
 
-      <MobileBottomNav activeSection={activeSection} onSelectSection={setActiveSection} />
+      <MobileBottomNav activeSection={activeSection} onSelectSection={handleSelectSection} />
       <MobileInstallToast />
       <OfflineIndicator />
 
@@ -694,16 +707,6 @@ export default function App() {
         onClose={() => setSearchOpen(false)}
         onSelectMedia={setSelectedMedia}
       />
-
-      {selectedMedia && (
-        <DetailSheet
-          item={selectedMedia}
-          catalogItems={allCatalogItems}
-          onClose={() => setSelectedMedia(null)}
-          onSelectMedia={setSelectedMedia}
-          onPlay={(playback) => setActivePlayback(playback)}
-        />
-      )}
 
       {activePlayback && (
         <VideoPlayerModal

@@ -1084,6 +1084,11 @@ async function startServer() {
     }
   });
 
+  const docsDir = path.resolve(__dirname, 'docs');
+  const demoDir = path.resolve(__dirname, 'docs/demo');
+  app.use('/demo', express.static(demoDir));
+  app.use('/promo', express.static(docsDir));
+
   if (process.env.NODE_ENV !== 'production') {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({

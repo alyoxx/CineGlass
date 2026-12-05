@@ -74,6 +74,7 @@ const DICT = {
     tunnelActive: 'متصل ومتاح عبر الإنترنت',
     tunnelIdle: 'النفق متوقف حالياً',
     popularMovies: 'أفلام مختارة عبر Moviebox',
+    back: 'رجوع',
   },
   en: {
     discover: 'Discover',
@@ -144,6 +145,7 @@ const DICT = {
     tunnelActive: 'Live on the internet',
     tunnelIdle: 'Tunnel is offline',
     popularMovies: 'Popular Movies on Moviebox',
+    back: 'Back',
   },
 } as const;
 
