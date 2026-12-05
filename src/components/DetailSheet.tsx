@@ -1,4 +1,4 @@
-import { ChevronDown, Loader2, Play, SlidersHorizontal, X } from 'lucide-react';
+import { ChevronDown, Loader2, Play, RotateCcw, SlidersHorizontal, X } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
 import type {
   Episode,
@@ -8,17 +8,31 @@ import type {
   ResolvedStream,
   ShowDetails,
 } from '../types/media';
+import {
+  buildPlaybackKey,
+  clearPlaybackProgress,
+  formatPlaybackTime,
+  getLatestSeriesProgress,
+  getPlaybackProgress,
+} from '../utils/playbackProgress';
+
+export interface PlaybackStartPayload {
+  playbackKey: string;
+  itemId: string;
+  item: MediaItem;
+  season?: number;
+  episode?: number;
+  title: string;
+  subtitle?: string;
+  streams: ResolvedStream[];
+  captions: ResolvedCaption[];
+  poster?: string | null;
+}
 
 interface DetailSheetProps {
   item: MediaItem;
   onClose: () => void;
-  onPlay: (payload: {
-    title: string;
-    subtitle?: string;
-    streams: ResolvedStream[];
-    captions: ResolvedCaption[];
-    poster?: string | null;
-  }) => void;
+  onPlay: (payload: PlaybackStartPayload) => void;
 }
 
 const POSTER_FALLBACK = '/src/assets/images/cineglass_poster_fallback_1796438086924.jpg';
@@ -36,13 +50,19 @@ export function DetailSheet({ item, onClose, onPlay }: DetailSheetProps) {
   const [showCustomStream, setShowCustomStream] = useState(false);
   const [customStreamUrl, setCustomStreamUrl] = useState('');
   const [customSubtitleUrl, setCustomSubtitleUrl] = useState('');
+  const [progressTick, setProgressTick] = useState(0);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') onClose();
     };
+    const onProgressChange = () => setProgressTick((t) => t + 1);
     window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
+    window.addEventListener('cineglass:playback-updated', onProgressChange);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('cineglass:playback-updated', onProgressChange);
+    };
   }, [onClose]);
 
   useEffect(() => {
@@ -59,16 +79,27 @@ export function DetailSheet({ item, onClose, onPlay }: DetailSheetProps) {
       .then((data: ShowDetails | null) => {
         if (!data) return;
         setDetails(data);
-        const firstSeason = data.seasons?.[0]?.number ?? data.episodes?.[0]?.season ?? 1;
-        setActiveSeason(firstSeason);
-        const firstEp = data.episodes?.find((ep) => ep.season === firstSeason) ?? data.episodes?.[0] ?? null;
-        setSelectedEpisode(firstEp);
+        // Resume on the last watched season/episode if available
+        const lastWatched = getLatestSeriesProgress(item.id);
+        const preferredSeason =
+          lastWatched?.season ?? data.seasons?.[0]?.number ?? data.episodes?.[0]?.season ?? 1;
+        setActiveSeason(preferredSeason);
+        const preferredEp =
+          (lastWatched?.season && lastWatched?.episode
+            ? data.episodes?.find(
+                (ep) => ep.season === lastWatched.season && ep.number === lastWatched.episode
+              )
+            : null) ??
+          data.episodes?.find((ep) => ep.season === preferredSeason) ??
+          data.episodes?.[0] ??
+          null;
+        setSelectedEpisode(preferredEp);
       })
       .catch(() => {})
       .finally(() => setLoadingDetails(false));
 
     return () => controller.abort();
-  }, [item.tvmaze_id]);
+  }, [item.id, item.tvmaze_id]);
 
   const seasonNumbers = useMemo(() => {
     if (!details) return [];
@@ -81,6 +112,21 @@ export function DetailSheet({ item, onClose, onPlay }: DetailSheetProps) {
     if (!details?.episodes) return [];
     return details.episodes.filter((ep) => ep.season === activeSeason);
   }, [details, activeSeason]);
+
+  const currentPlaybackKey = useMemo(
+    () =>
+      buildPlaybackKey(
+        item.id,
+        item.media_type === 'series' ? selectedEpisode?.season : null,
+        item.media_type === 'series' ? selectedEpisode?.number : null
+      ),
+    [item.id, item.media_type, selectedEpisode]
+  );
+
+  const savedProgress = useMemo(() => {
+    void progressTick;
+    return getPlaybackProgress(currentPlaybackKey);
+  }, [currentPlaybackKey, progressTick]);
 
   // Background stream & subtitle resolution whenever selection changes
   useEffect(() => {
@@ -121,12 +167,20 @@ export function DetailSheet({ item, onClose, onPlay }: DetailSheetProps) {
   const display = details ?? item;
   const posterUrl = display.poster || display.poster_medium || POSTER_FALLBACK;
 
-  const handlePlayResolved = () => {
+  const handlePlayResolved = (restart = false) => {
     if (!resolveData?.ready || resolveData.streams.length === 0) return;
+    if (restart) {
+      clearPlaybackProgress(currentPlaybackKey);
+    }
     const epLabel = selectedEpisode
       ? `الموسم ${selectedEpisode.season} · الحلقة ${selectedEpisode.number} — ${selectedEpisode.name}`
       : display.year || undefined;
     onPlay({
+      playbackKey: currentPlaybackKey,
+      itemId: item.id,
+      item: display,
+      season: selectedEpisode?.season,
+      episode: selectedEpisode?.number,
       title: display.title,
       subtitle: epLabel,
       streams: resolveData.streams,
@@ -161,6 +215,11 @@ export function DetailSheet({ item, onClose, onPlay }: DetailSheetProps) {
       : [];
 
     onPlay({
+      playbackKey: currentPlaybackKey,
+      itemId: item.id,
+      item: display,
+      season: selectedEpisode?.season,
+      episode: selectedEpisode?.number,
       title: display.title,
       subtitle: selectedEpisode
         ? `الموسم ${selectedEpisode.season} · الحلقة ${selectedEpisode.number}`
@@ -176,11 +235,11 @@ export function DetailSheet({ item, onClose, onPlay }: DetailSheetProps) {
       role="dialog"
       aria-modal="true"
       aria-label={display.title}
-      className="fixed inset-0 z-40 overflow-y-auto bg-black/80 backdrop-blur-xl px-4 py-8 sm:px-8"
+      className="fixed inset-0 z-40 overflow-y-auto bg-black/85 backdrop-blur-xl p-0 sm:p-6 md:p-8"
     >
-      <div className="glass-surface relative mx-auto w-full max-w-[1120px] overflow-hidden rounded-3xl shadow-2xl shadow-black/70">
+      <div className="glass-surface relative mx-auto min-h-screen sm:min-h-0 w-full max-w-[1120px] overflow-hidden sm:rounded-3xl shadow-2xl shadow-black/70">
         {/* Atmospheric blurred header backdrop */}
-        <div className="relative h-64 sm:h-80 w-full overflow-hidden bg-zinc-950">
+        <div className="relative h-52 sm:h-80 w-full overflow-hidden bg-zinc-950">
           <img
             src={display.poster || HERO_FALLBACK}
             alt=""
@@ -193,13 +252,13 @@ export function DetailSheet({ item, onClose, onPlay }: DetailSheetProps) {
           />
           <div
             aria-hidden="true"
-            className="absolute inset-0 bg-gradient-to-t from-[#12141b] via-[#12141b]/60 to-black/30"
+            className="absolute inset-0 bg-gradient-to-t from-[#12141b] via-[#12141b]/65 to-black/30"
           />
           <button
             type="button"
             onClick={onClose}
             aria-label="إغلاق التفاصيل"
-            className="glass-elevated absolute left-5 top-5 flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-medium text-zinc-100 hover:bg-white/15 transition-colors cursor-pointer"
+            className="glass-elevated absolute left-4 top-4 sm:left-5 sm:top-5 flex min-h-[44px] items-center gap-1.5 rounded-xl px-4 py-2 text-xs sm:text-sm font-medium text-zinc-100 hover:bg-white/15 transition-colors cursor-pointer"
           >
             <X className="h-4 w-4" />
             <span>إغلاق</span>
@@ -207,10 +266,10 @@ export function DetailSheet({ item, onClose, onPlay }: DetailSheetProps) {
         </div>
 
         {/* Main Content */}
-        <div className="relative -mt-32 px-6 pb-8 sm:px-10 sm:pb-10">
-          <div className="flex flex-col md:flex-row gap-8 items-start">
+        <div className="relative -mt-24 sm:-mt-32 px-4 pb-10 sm:px-10">
+          <div className="flex flex-col md:flex-row gap-5 sm:gap-8 items-start">
             {/* Poster */}
-            <div className="w-40 sm:w-52 shrink-0 overflow-hidden rounded-2xl border border-white/15 bg-zinc-900 shadow-2xl">
+            <div className="w-32 sm:w-52 shrink-0 overflow-hidden rounded-2xl border border-white/15 bg-zinc-900 shadow-2xl">
               <img
                 src={posterUrl}
                 alt={display.title}
@@ -223,13 +282,13 @@ export function DetailSheet({ item, onClose, onPlay }: DetailSheetProps) {
             </div>
 
             {/* Metadata & Actions */}
-            <div className="flex-1 min-w-0 pt-2 md:pt-14">
-              <h1 className="font-display text-3xl sm:text-4xl font-semibold tracking-tight text-white [text-wrap:balance]">
+            <div className="flex-1 min-w-0 md:pt-14 w-full">
+              <h1 className="font-display text-2xl sm:text-4xl font-semibold tracking-tight text-white [text-wrap:balance]">
                 {display.title}
               </h1>
 
               {/* Unboxed typographic metadata */}
-              <div className="mt-3 flex flex-wrap items-center gap-x-2.5 gap-y-1 text-sm text-zinc-300 tabular-nums">
+              <div className="mt-2.5 flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs sm:text-sm text-zinc-300 tabular-nums">
                 <span>{display.media_type === 'movie' ? 'فيلم' : 'مسلسل'}</span>
                 {display.year && (
                   <>
@@ -269,10 +328,10 @@ export function DetailSheet({ item, onClose, onPlay }: DetailSheetProps) {
                 </p>
               )}
 
-              {/* Background stream readiness & Primary Action */}
-              <div className="mt-6 flex flex-wrap items-center gap-4">
+              {/* Background stream readiness & Resume Playback CTA */}
+              <div className="mt-6 flex flex-wrap items-center gap-3 sm:gap-4">
                 {resolving ? (
-                  <div className="inline-flex items-center gap-2.5 rounded-xl bg-white/[0.08] border border-white/10 px-5 py-3 text-sm text-zinc-200">
+                  <div className="inline-flex min-h-[44px] items-center gap-2.5 rounded-xl bg-white/[0.08] border border-white/10 px-5 py-3 text-sm text-zinc-200">
                     <Loader2 className="h-4 w-4 animate-spin text-amber-400" />
                     <span>جارٍ تجهيز رابط الفيديو والترجمات...</span>
                   </div>
@@ -280,12 +339,28 @@ export function DetailSheet({ item, onClose, onPlay }: DetailSheetProps) {
                   <>
                     <button
                       type="button"
-                      onClick={handlePlayResolved}
-                      className="inline-flex items-center gap-2.5 rounded-xl bg-white px-6 py-3 text-sm font-semibold text-black hover:bg-zinc-200 transition-colors cursor-pointer shadow-lg shadow-white/10"
+                      onClick={() => handlePlayResolved(false)}
+                      className="inline-flex min-h-[48px] items-center gap-2.5 rounded-xl bg-white px-6 py-3 text-sm font-semibold text-black hover:bg-zinc-200 transition-colors cursor-pointer shadow-lg shadow-white/10"
                     >
                       <Play className="h-4 w-4 fill-current" />
-                      <span>تشغيل</span>
+                      <span>
+                        {savedProgress
+                          ? `متابعة المشاهدة · ${formatPlaybackTime(savedProgress.time)}`
+                          : 'تشغيل'}
+                      </span>
                     </button>
+
+                    {savedProgress && (
+                      <button
+                        type="button"
+                        onClick={() => handlePlayResolved(true)}
+                        className="glass-surface inline-flex min-h-[44px] items-center gap-2 rounded-xl px-4 py-2.5 text-xs sm:text-sm font-medium text-zinc-200 hover:bg-white/10 transition-colors cursor-pointer"
+                      >
+                        <RotateCcw className="h-3.5 w-3.5" />
+                        <span>من البداية</span>
+                      </button>
+                    )}
+
                     <span className="text-xs sm:text-sm text-zinc-400 tabular-nums">
                       {resolveData.streams[0]?.quality}
                       {resolveData.captions.length > 0
@@ -298,13 +373,13 @@ export function DetailSheet({ item, onClose, onPlay }: DetailSheetProps) {
                     <div className="flex flex-wrap items-center justify-between gap-3">
                       <p className="text-xs sm:text-sm text-zinc-300 leading-relaxed">
                         {resolveData?.bridge_connected === false
-                          ? 'بيانات العمل مجلوبة بنجاح من TVmaze، ولكن خدمة Moviebox-API المحلية غير متصلة حالياً لاستخراج روابط البث.'
+                          ? 'بيانات العمل مجلوبة بنجاح من TVmaze، ولكن خدمة Moviebox-API غير متصلة حالياً لاستخراج روابط البث.'
                           : 'لم يتم العثور على رابط بث مطابق لهذا العمل في Moviebox-API.'}
                       </p>
                       <button
                         type="button"
                         onClick={() => setShowCustomStream((v) => !v)}
-                        className="inline-flex items-center gap-1.5 text-xs font-medium text-amber-300 hover:text-amber-200 transition-colors cursor-pointer shrink-0"
+                        className="inline-flex min-h-[44px] items-center gap-1.5 text-xs font-medium text-amber-300 hover:text-amber-200 transition-colors cursor-pointer shrink-0"
                       >
                         <SlidersHorizontal className="h-3.5 w-3.5" />
                         <span>تشغيل رابط بث مخصص</span>
@@ -325,7 +400,7 @@ export function DetailSheet({ item, onClose, onPlay }: DetailSheetProps) {
                           value={customStreamUrl}
                           onChange={(e) => setCustomStreamUrl(e.target.value)}
                           placeholder="https://.../video.m3u8 or .mp4"
-                          className="rounded-xl bg-black/40 border border-white/10 px-3.5 py-2.5 text-xs text-white placeholder:text-zinc-500 focus:border-amber-400/50 focus:outline-none"
+                          className="min-h-[44px] rounded-xl bg-black/40 border border-white/10 px-3.5 py-2.5 text-xs text-white placeholder:text-zinc-500 focus:border-amber-400/50 focus:outline-none"
                         />
                         <input
                           type="url"
@@ -333,15 +408,19 @@ export function DetailSheet({ item, onClose, onPlay }: DetailSheetProps) {
                           value={customSubtitleUrl}
                           onChange={(e) => setCustomSubtitleUrl(e.target.value)}
                           placeholder="اختياري: رابط ترجمة .srt أو .vtt"
-                          className="rounded-xl bg-black/40 border border-white/10 px-3.5 py-2.5 text-xs text-white placeholder:text-zinc-500 focus:border-amber-400/50 focus:outline-none"
+                          className="min-h-[44px] rounded-xl bg-black/40 border border-white/10 px-3.5 py-2.5 text-xs text-white placeholder:text-zinc-500 focus:border-amber-400/50 focus:outline-none"
                         />
                         <div className="sm:col-span-2 flex justify-end">
                           <button
                             type="submit"
-                            className="inline-flex items-center gap-2 rounded-xl bg-white px-5 py-2 text-xs font-semibold text-black hover:bg-zinc-200 transition-colors cursor-pointer"
+                            className="inline-flex min-h-[44px] items-center gap-2 rounded-xl bg-white px-5 py-2 text-xs font-semibold text-black hover:bg-zinc-200 transition-colors cursor-pointer"
                           >
                             <Play className="h-3.5 w-3.5 fill-current" />
-                            <span>تشغيل في المشغل المدمج</span>
+                            <span>
+                              {savedProgress
+                                ? `استئناف من ${formatPlaybackTime(savedProgress.time)}`
+                                : 'تشغيل في المشغل المدمج'}
+                            </span>
                           </button>
                         </div>
                       </form>
@@ -354,14 +433,14 @@ export function DetailSheet({ item, onClose, onPlay }: DetailSheetProps) {
 
           {/* Seasons & Episodes Section */}
           {item.media_type === 'series' && (
-            <div className="mt-10 border-t border-white/[0.08] pt-8">
-              <div className="flex flex-wrap items-center justify-between gap-4">
+            <div className="mt-8 sm:mt-10 border-t border-white/[0.08] pt-6 sm:pt-8">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
                 <h2 className="font-display text-lg font-semibold text-white">
                   المواسم والحلقات
                 </h2>
 
                 {seasonNumbers.length > 0 && (
-                  <div className="flex flex-wrap items-center gap-1.5 rounded-xl bg-white/[0.04] p-1 border border-white/[0.07]">
+                  <div className="flex items-center gap-1.5 overflow-x-auto rounded-xl bg-white/[0.04] p-1 border border-white/[0.07]">
                     {seasonNumbers.map((num) => {
                       const active = activeSeason === num;
                       return (
@@ -373,7 +452,7 @@ export function DetailSheet({ item, onClose, onPlay }: DetailSheetProps) {
                             const first = details?.episodes?.find((ep) => ep.season === num) ?? null;
                             setSelectedEpisode(first);
                           }}
-                          className={`rounded-lg px-3.5 py-1.5 text-xs font-medium whitespace-nowrap transition-colors cursor-pointer tabular-nums ${
+                          className={`min-h-[40px] rounded-lg px-3.5 py-1.5 text-xs font-medium whitespace-nowrap shrink-0 transition-colors cursor-pointer tabular-nums ${
                             active
                               ? 'bg-white text-black'
                               : 'text-zinc-300 hover:text-white hover:bg-white/[0.06]'
@@ -399,12 +478,19 @@ export function DetailSheet({ item, onClose, onPlay }: DetailSheetProps) {
                 <div className="mt-5 grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
                   {seasonEpisodes.map((ep) => {
                     const isSelected = selectedEpisode?.id === ep.id;
+                    const epKey = buildPlaybackKey(item.id, ep.season, ep.number);
+                    const epProgress = getPlaybackProgress(epKey);
+                    const epPercent =
+                      epProgress && epProgress.duration > 0
+                        ? Math.min(100, Math.max(5, Math.round((epProgress.time / epProgress.duration) * 100)))
+                        : 0;
+
                     return (
                       <button
                         key={ep.id}
                         type="button"
                         onClick={() => setSelectedEpisode(ep)}
-                        className={`group flex items-start gap-3.5 rounded-2xl p-3 text-right transition-colors cursor-pointer border ${
+                        className={`group flex items-start gap-3.5 rounded-2xl p-3 text-right transition-colors cursor-pointer border min-h-[76px] ${
                           isSelected
                             ? 'bg-white/[0.11] border-amber-400/50'
                             : 'bg-white/[0.03] border-white/[0.06] hover:bg-white/[0.07]'
@@ -421,11 +507,20 @@ export function DetailSheet({ item, onClose, onPlay }: DetailSheetProps) {
                             }}
                             className="h-full w-full object-cover"
                           />
+                          {epPercent > 0 && (
+                            <div className="absolute inset-x-1.5 bottom-1.5 h-1 overflow-hidden rounded-full bg-black/60">
+                              <div
+                                className="h-full rounded-full bg-amber-400"
+                                style={{ width: `${epPercent}%` }}
+                              />
+                            </div>
+                          )}
                         </div>
                         <div className="min-w-0 flex-1">
                           <div className="text-xs text-amber-300 tabular-nums">
                             الحلقة {ep.number}
                             {ep.runtime ? ` · ${ep.runtime} د` : ''}
+                            {epProgress ? ` · ${formatPlaybackTime(epProgress.time)}` : ''}
                           </div>
                           <div className="mt-0.5 truncate text-sm font-medium text-white">
                             {ep.name}
@@ -446,7 +541,7 @@ export function DetailSheet({ item, onClose, onPlay }: DetailSheetProps) {
 
           {/* Cast strip */}
           {details?.cast && details.cast.length > 0 && (
-            <div className="mt-10 border-t border-white/[0.08] pt-8">
+            <div className="mt-8 sm:mt-10 border-t border-white/[0.08] pt-6 sm:pt-8">
               <h2 className="font-display text-lg font-semibold text-white">طاقم التمثيل</h2>
               <div className="mt-4 grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-6 gap-4">
                 {details.cast.slice(0, 6).map((member) => (

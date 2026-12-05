@@ -46,6 +46,29 @@ def _pick_moviebox_python(moviebox_dir: Path) -> str:
     return sys.executable
 
 
+def _detect_moviebox_entry(moviebox_dir: Path) -> str:
+    """Detect the FastAPI/ASGI entry module inside walterwhite-69/Moviebox-API."""
+    candidates = [
+        ("api.py", "api:app"),
+        ("main.py", "main:app"),
+        ("app.py", "app:app"),
+        ("server.py", "server:app"),
+    ]
+    for filename, target in candidates:
+        file_path = moviebox_dir / filename
+        if file_path.exists():
+            try:
+                content = file_path.read_text(encoding="utf-8", errors="ignore")
+                if "FastAPI" in content or "app =" in content or "app=" in content:
+                    return target
+            except OSError:
+                return target
+    for filename, target in candidates:
+        if (moviebox_dir / filename).exists():
+            return target
+    return "main:app"
+
+
 class MovieboxBridge:
     """Manages and queries the walterwhite-69/Moviebox-API service."""
 
@@ -78,17 +101,25 @@ class MovieboxBridge:
             return await self.is_healthy()
 
         python_bin = _pick_moviebox_python(moviebox_dir)
-        entry_module = "main:app" if (moviebox_dir / "main.py").exists() else "app:app"
+        entry_module = _detect_moviebox_entry(moviebox_dir)
         cmd = [python_bin, "-m", "uvicorn", entry_module, "--host", "127.0.0.1", "--port", "8001"]
 
+        log_dir = Path.home() / ".cineglass"
+        log_dir.mkdir(parents=True, exist_ok=True)
+        log_file_path = log_dir / "moviebox.log"
+
         try:
+            log_handle = open(log_file_path, "ab")
             self._process = subprocess.Popen(
                 cmd,
                 cwd=str(moviebox_dir),
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
+                stdout=log_handle,
+                stderr=log_handle,
             )
+            log_handle.close()
             for _ in range(16):
+                if self._process.poll() is not None:
+                    return False
                 await asyncio.sleep(0.35)
                 if await self.is_healthy():
                     return True
@@ -204,6 +235,7 @@ class MovieboxBridge:
     def _extract_streams(payload: Any) -> list[dict[str, Any]]:
         if isinstance(payload, list):
             raw_streams = payload
+            headers: dict[str, str] = {}
         elif isinstance(payload, dict):
             raw_streams = (
                 payload.get("streams")
@@ -215,9 +247,6 @@ class MovieboxBridge:
             headers = payload.get("headers") if isinstance(payload.get("headers"), dict) else {}
         else:
             return []
-
-        if isinstance(payload, list):
-            headers = {}
 
         streams: list[dict[str, Any]] = []
         for entry in raw_streams:
@@ -240,7 +269,6 @@ class MovieboxBridge:
                 }
             )
 
-        # Sort highest numeric resolution first (1080p -> 720p -> 480p -> Auto)
         def _res_score(item: dict[str, Any]) -> int:
             match = re.search(r"(\d{3,4})", item["quality"])
             return int(match.group(1)) if match else (9999 if item["format"] == "hls" else 0)
@@ -276,8 +304,12 @@ class MovieboxBridge:
                 }
             )
 
-        # Prioritize Arabic and English tracks at top of menu
-        captions.sort(key=lambda c: (0 if c["lang"].lower().startswith("ar") else 1 if c["lang"].lower().startswith("en") else 2, c["label"]))
+        captions.sort(
+            key=lambda c: (
+                0 if c["lang"].lower().startswith("ar") else 1 if c["lang"].lower().startswith("en") else 2,
+                c["label"],
+            )
+        )
         return captions
 
     async def resolve_media(

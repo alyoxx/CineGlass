@@ -11,7 +11,7 @@ from typing import Optional
 
 from fastapi import FastAPI, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, HTMLResponse
 from fastapi.staticfiles import StaticFiles
 
 from backend.metadata_service import TVmazeMetadataService
@@ -20,6 +20,15 @@ from backend.proxy import router as proxy_router
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 DIST_DIR = BASE_DIR / "dist"
+STATIC_DIR = BASE_DIR / "backend" / "static"
+
+
+def _resolve_frontend_dir() -> Optional[Path]:
+    if (DIST_DIR / "index.html").is_file():
+        return DIST_DIR
+    if (STATIC_DIR / "index.html").is_file():
+        return STATIC_DIR
+    return None
 
 
 def get_lan_ip() -> str:
@@ -32,18 +41,17 @@ def get_lan_ip() -> str:
         return "127.0.0.1"
 
 
-def print_startup_banner(port: int, moviebox_ready: bool, moviebox_url: str) -> None:
+def print_startup_banner(port: int, moviebox_url: str) -> None:
     lan_ip = get_lan_ip()
     local_url = f"http://127.0.0.1:{port}"
     lan_url = f"http://{lan_ip}:{port}"
-    bridge_state = f"Connected ({moviebox_url})" if moviebox_ready else f"Standby ({moviebox_url})"
 
-    print("\n\033[38;5;221m  ✦ CineGlass\033[0m  \033[2mApple-Inspired Local Streaming Studio\033[0m")
-    print("  ─────────────────────────────────────────────────────")
-    print(f"  \033[1mLocal:\033[0m      \033[36m{local_url}\033[0m")
-    print(f"  \033[1mNetwork:\033[0m    \033[36m{lan_url}\033[0m")
-    print(f"  \033[1mMoviebox:\033[0m   {bridge_state}")
-    print("  ─────────────────────────────────────────────────────\n")
+    print("\n\033[38;5;221m  ✦ CineGlass\033[0m  \033[2mApple-Inspired Streaming Studio\033[0m", flush=True)
+    print("  ─────────────────────────────────────────────────────", flush=True)
+    print(f"  \033[1mLocal:\033[0m      \033[36m{local_url}\033[0m", flush=True)
+    print(f"  \033[1mNetwork:\033[0m    \033[36m{lan_url}\033[0m", flush=True)
+    print(f"  \033[1mMoviebox:\033[0m   {moviebox_url}", flush=True)
+    print("  ─────────────────────────────────────────────────────\n", flush=True)
 
 
 metadata_service = TVmazeMetadataService()
@@ -53,11 +61,21 @@ moviebox_bridge = MovieboxBridge()
 @asynccontextmanager
 async def lifespan(_: FastAPI):
     port = int(os.environ.get("CINEGLASS_PORT", "8000"))
-    moviebox_ready = await moviebox_bridge.start_managed_service()
-    print_startup_banner(port=port, moviebox_ready=moviebox_ready, moviebox_url=moviebox_bridge.base_url)
+    print_startup_banner(port=port, moviebox_url=moviebox_bridge.base_url)
+
+    async def _boot_moviebox() -> None:
+        try:
+            ok = await moviebox_bridge.start_managed_service()
+            state = "Connected" if ok else "Standby (check ~/.cineglass/moviebox.log)"
+            print(f"  \033[2mMoviebox bridge:\033[0m {state}", flush=True)
+        except Exception as exc:
+            print(f"  \033[2mMoviebox bridge error:\033[0m {exc}", flush=True)
+
+    bg_task = asyncio.create_task(_boot_moviebox())
     try:
         yield
     finally:
+        bg_task.cancel()
         await asyncio.gather(metadata_service.close(), moviebox_bridge.close(), return_exceptions=True)
 
 
@@ -106,7 +124,6 @@ async def search(q: str = Query(..., min_length=1, max_length=120)) -> dict[str,
     series_items = tvmaze_results if isinstance(tvmaze_results, list) else []
     mb_items = moviebox_results if isinstance(moviebox_results, list) else []
 
-    # Merge MovieBox movies with TVmaze series; attach subject_id onto matching series if available
     series_by_title = {item["title"].strip().lower(): item for item in series_items}
     movies: list[dict[str, object]] = []
     extra_series: list[dict[str, object]] = []
@@ -127,8 +144,7 @@ async def search(q: str = Query(..., min_length=1, max_length=120)) -> dict[str,
 @app.get("/api/show/{tvmaze_id}")
 async def show_details(tvmaze_id: int) -> dict[str, object]:
     try:
-        details = await metadata_service.get_show_details(tvmaze_id)
-        return details
+        return await metadata_service.get_show_details(tvmaze_id)
     except Exception as exc:
         raise HTTPException(status_code=404, detail=f"Show not found: {exc}") from exc
 
@@ -160,17 +176,29 @@ async def resolve_stream(
     )
 
 
-if DIST_DIR.exists():
-    assets_dir = DIST_DIR / "assets"
+FRONTEND_DIR = _resolve_frontend_dir()
+
+if FRONTEND_DIR is not None:
+    assets_dir = FRONTEND_DIR / "assets"
     if assets_dir.exists():
         app.mount("/assets", StaticFiles(directory=str(assets_dir)), name="assets")
-    src_assets_dir = DIST_DIR / "src" / "assets"
+    src_assets_dir = FRONTEND_DIR / "src" / "assets"
     if src_assets_dir.exists():
         app.mount("/src/assets", StaticFiles(directory=str(src_assets_dir)), name="src_assets")
 
     @app.get("/{full_path:path}")
     async def spa_fallback(full_path: str) -> FileResponse:
-        candidate = (DIST_DIR / full_path).resolve()
-        if full_path and str(candidate).startswith(str(DIST_DIR.resolve())) and candidate.is_file():
+        if full_path.startswith("api/"):
+            raise HTTPException(status_code=404, detail="Not found")
+        resolved_root = FRONTEND_DIR.resolve()
+        candidate = (resolved_root / full_path).resolve()
+        if full_path and candidate.is_relative_to(resolved_root) and candidate.is_file():
             return FileResponse(candidate)
-        return FileResponse(DIST_DIR / "index.html")
+        return FileResponse(resolved_root / "index.html")
+else:
+    @app.get("/")
+    async def missing_frontend() -> HTMLResponse:
+        return HTMLResponse(
+            "<h1>CineGlass backend is running</h1><p>Frontend bundle not found. Run <code>npm run build</code>.</p>",
+            status_code=200,
+        )

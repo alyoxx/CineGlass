@@ -90,11 +90,15 @@ if [ -f "${MOVIEBOX_DIR}/requirements.txt" ]; then
 fi
 log_ok "Moviebox-API dependencies installed."
 
-# 5. Build frontend bundle if Node.js/npm is available and dist/ is missing
-if [ ! -d "${APP_DIR}/dist" ] && command -v npm >/dev/null 2>&1; then
-  log_step "Building CineGlass frontend assets..."
-  (cd "$APP_DIR" && npm install --silent && npm run build --silent)
-  log_ok "Frontend bundle built."
+# 5. Build frontend bundle if neither dist/ nor backend/static/ exists and npm is available
+if [ ! -f "${APP_DIR}/dist/index.html" ] && [ ! -f "${APP_DIR}/backend/static/index.html" ]; then
+  if command -v npm >/dev/null 2>&1; then
+    log_step "Building CineGlass frontend assets..."
+    (cd "$APP_DIR" && npm install --silent && npm run build --silent)
+    log_ok "Frontend bundle built."
+  else
+    log_err "Frontend static bundle missing and npm is not installed. Please install Node.js 20+ or pull latest CineGlass."
+  fi
 fi
 
 # 6. Install global `cineglass` launcher command
@@ -121,6 +125,9 @@ if [ "${1:-}" = "--update" ]; then
   if [ -f "${MOVIEBOX_DIR}/requirements.txt" ]; then
     "${INSTALL_ROOT}/moviebox-venv/bin/pip" install -r "${MOVIEBOX_DIR}/requirements.txt" >/dev/null
   fi
+  if command -v npm >/dev/null 2>&1 && [ -f "${APP_DIR}/package.json" ]; then
+    (cd "$APP_DIR" && npm install --silent && npm run build --silent)
+  fi
   echo "Update complete."
   exit 0
 fi
@@ -139,4 +146,4 @@ if [[ "$BIN_TARGET" == "${HOME}/.local/bin/"* ]] && [[ ":${PATH}:" != *":${HOME}
 fi
 
 printf "\n${GREEN}  ✦ CineGlass is ready!${RESET}\n"
-printf "  Run ${CYAN}cineglass${RESET} in your terminal to launch on ${CYAN}http://127.0.0.1:8000${RESET}\n\n"
+printf "  Run ${CYAN}cineglass${RESET} in your terminal, then open ${CYAN}http://127.0.0.1:8000${RESET}\n\n"
