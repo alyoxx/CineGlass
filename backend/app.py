@@ -1,4 +1,4 @@
-"""FastAPI application entrypoint for CineGlass."""
+"""FastAPI application entrypoint for CineGlass (ORJSON + GZip + Pooled HTTPX + TTL Cache)."""
 
 from __future__ import annotations
 
@@ -11,9 +11,17 @@ from typing import Optional
 
 from fastapi import FastAPI, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, HTMLResponse
+from fastapi.middleware.gzip import GZipMiddleware
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
+try:
+    from fastapi.responses import ORJSONResponse as DefaultFastAPIResponse
+except Exception:
+    DefaultFastAPIResponse = JSONResponse
+
+from backend.anime_service import AnimeService
+from backend.http_pool import close_http_client
 from backend.metadata_service import TVmazeMetadataService
 from backend.moviebox_bridge import MovieboxBridge
 from backend.proxy import router as proxy_router
@@ -46,7 +54,7 @@ def print_startup_banner(port: int, moviebox_url: str) -> None:
     local_url = f"http://127.0.0.1:{port}"
     lan_url = f"http://{lan_ip}:{port}"
 
-    print("\n\033[38;5;221m  ✦ CineGlass\033[0m  \033[2mApple-Inspired Streaming Studio\033[0m", flush=True)
+    print("\n\033[38;5;221m  ✦ CineGlass\033[0m  \033[2mApple TV Style Streaming Studio\033[0m", flush=True)
     print("  ─────────────────────────────────────────────────────", flush=True)
     print(f"  \033[1mLocal:\033[0m      \033[36m{local_url}\033[0m", flush=True)
     print(f"  \033[1mNetwork:\033[0m    \033[36m{lan_url}\033[0m", flush=True)
@@ -55,6 +63,7 @@ def print_startup_banner(port: int, moviebox_url: str) -> None:
 
 
 metadata_service = TVmazeMetadataService()
+anime_service = AnimeService()
 moviebox_bridge = MovieboxBridge()
 
 
@@ -65,22 +74,31 @@ async def lifespan(_: FastAPI):
 
     async def _boot_moviebox() -> None:
         try:
-            ok = await moviebox_bridge.start_managed_service()
-            state = "Connected" if ok else "Standby (check ~/.cineglass/moviebox.log)"
-            print(f"  \033[2mMoviebox bridge:\033[0m {state}", flush=True)
-        except Exception as exc:
-            print(f"  \033[2mMoviebox bridge error:\033[0m {exc}", flush=True)
+            await moviebox_bridge.start_managed_service()
+        except Exception:
+            pass
 
     bg_task = asyncio.create_task(_boot_moviebox())
     try:
         yield
     finally:
         bg_task.cancel()
-        await asyncio.gather(metadata_service.close(), moviebox_bridge.close(), return_exceptions=True)
+        await asyncio.gather(
+            metadata_service.close(),
+            moviebox_bridge.close(),
+            close_http_client(),
+            return_exceptions=True,
+        )
 
 
-app = FastAPI(title="CineGlass", version="1.0.0", lifespan=lifespan)
+app = FastAPI(
+    title="CineGlass",
+    version="1.1.0",
+    lifespan=lifespan,
+    default_response_class=DefaultFastAPIResponse,
+)
 
+app.add_middleware(GZipMiddleware, minimum_size=500)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
@@ -105,24 +123,51 @@ async def health() -> dict[str, object]:
 
 @app.get("/api/catalog")
 async def catalog() -> dict[str, object]:
-    try:
-        data = await metadata_service.get_catalog()
-        bridge_ok = await moviebox_bridge.is_healthy()
-        return {**data, "bridge_connected": bridge_ok}
-    except Exception as exc:
-        raise HTTPException(status_code=502, detail=f"TVmaze catalog error: {exc}") from exc
+    tvmaze_res, anime_res, bridge_ok = await asyncio.gather(
+        metadata_service.get_catalog(),
+        anime_service.get_catalog(),
+        moviebox_bridge.is_healthy(),
+        return_exceptions=True,
+    )
+
+    tv_data = tvmaze_res if isinstance(tvmaze_res, dict) else {"featured": None, "trending": [], "collections": []}
+    anime_data = anime_res if isinstance(anime_res, dict) else {"trending": [], "collections": []}
+
+    # Build multi-slide Hero Carousel mixing top TV series & trending AniList anime
+    hero_items: list[dict[str, object]] = []
+    tv_trending = tv_data.get("trending") or []
+    anime_trending = anime_data.get("trending") or []
+    for idx in range(4):
+        if idx < len(tv_trending):
+            hero_items.append(tv_trending[idx])
+        if idx < len(anime_trending):
+            hero_items.append(anime_trending[idx])
+
+    collections = list(tv_data.get("collections") or [])
+    if anime_data.get("collections"):
+        collections.insert(1, anime_data["collections"][0])
+
+    return {
+        "featured": tv_data.get("featured"),
+        "hero_items": hero_items[:6],
+        "trending": tv_trending,
+        "collections": collections,
+        "bridge_connected": bridge_ok if isinstance(bridge_ok, bool) else False,
+    }
 
 
 @app.get("/api/search")
 async def search(q: str = Query(..., min_length=1, max_length=120)) -> dict[str, object]:
-    tvmaze_task = metadata_service.search_shows(q, limit=12)
-    moviebox_task = moviebox_bridge.search(q)
-    tvmaze_results, moviebox_results = await asyncio.gather(
-        tvmaze_task, moviebox_task, return_exceptions=True
+    tvmaze_res, anime_res, mb_res = await asyncio.gather(
+        metadata_service.search_shows(q, limit=10),
+        anime_service.search(q),
+        moviebox_bridge.search(q),
+        return_exceptions=True,
     )
 
-    series_items = tvmaze_results if isinstance(tvmaze_results, list) else []
-    mb_items = moviebox_results if isinstance(moviebox_results, list) else []
+    series_items = tvmaze_res if isinstance(tvmaze_res, list) else []
+    anime_items = anime_res if isinstance(anime_res, list) else []
+    mb_items = mb_res if isinstance(mb_res, list) else []
 
     series_by_title = {item["title"].strip().lower(): item for item in series_items}
     movies: list[dict[str, object]] = []
@@ -137,7 +182,7 @@ async def search(q: str = Query(..., min_length=1, max_length=120)) -> dict[str,
         else:
             extra_series.append(mb)
 
-    combined = series_items + movies + extra_series
+    combined = anime_items[:6] + series_items + movies + extra_series
     return {"query": q, "results": combined[:24]}
 
 
@@ -147,6 +192,40 @@ async def show_details(tvmaze_id: int) -> dict[str, object]:
         return await metadata_service.get_show_details(tvmaze_id)
     except Exception as exc:
         raise HTTPException(status_code=404, detail=f"Show not found: {exc}") from exc
+
+
+@app.get("/api/anime/catalog")
+async def anime_catalog() -> dict[str, object]:
+    try:
+        return await anime_service.get_catalog()
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"AniList catalog error: {exc}") from exc
+
+
+@app.get("/api/anime/search")
+async def anime_search(q: str = Query(..., min_length=1, max_length=120)) -> dict[str, object]:
+    try:
+        results = await anime_service.search(q)
+        return {"query": q, "results": results}
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"AniList search error: {exc}") from exc
+
+
+@app.get("/api/anime/resolve")
+async def anime_resolve(
+    title: str = Query(..., min_length=1),
+    romaji: Optional[str] = Query(default=None),
+    episode: int = Query(default=1, ge=1),
+) -> dict[str, object]:
+    return await anime_service.resolve_episode(title=title, romaji_title=romaji, episode=episode)
+
+
+@app.get("/api/anime/{anilist_id}")
+async def anime_details(anilist_id: int) -> dict[str, object]:
+    try:
+        return await anime_service.get_details(anilist_id)
+    except Exception as exc:
+        raise HTTPException(status_code=404, detail=f"Anime not found: {exc}") from exc
 
 
 @app.get("/api/moviebox/episodes/{subject_id}")

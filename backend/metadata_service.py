@@ -1,20 +1,20 @@
-"""TVmaze API metadata service (keyless, async, cached)."""
+"""TVmaze API metadata service (keyless, pooled async client, bounded TTL cache)."""
 
 from __future__ import annotations
 
 import html
 import re
-import time
 from typing import Any, Optional
 
-import httpx
+from backend.cache import TTLCache
+from backend.http_pool import get_http_client
 
 TVMAZE_BASE = "https://api.tvmaze.com"
 _HTML_TAG_RE = re.compile(r"<[^>]+>")
 
 
 def strip_html(raw: Optional[str]) -> str:
-    """Safely strip HTML tags and unescape entities from TVmaze summaries."""
+    """Safely strip HTML tags and unescape entities from external summaries."""
     if not raw:
         return ""
     cleaned = _HTML_TAG_RE.sub("", raw)
@@ -31,6 +31,7 @@ def _normalize_show(show: dict[str, Any]) -> dict[str, Any]:
     return {
         "id": f"tvmaze:{show.get('id')}",
         "tvmaze_id": show.get("id"),
+        "anilist_id": None,
         "subject_id": None,
         "title": show.get("name") or "Untitled",
         "media_type": "series",
@@ -43,6 +44,7 @@ def _normalize_show(show: dict[str, Any]) -> dict[str, Any]:
         "network": network.get("name"),
         "poster": image.get("original") or image.get("medium"),
         "poster_medium": image.get("medium") or image.get("original"),
+        "banner": image.get("original") or image.get("medium"),
         "summary": strip_html(show.get("summary")),
         "source": "tvmaze",
     }
@@ -65,44 +67,26 @@ def _normalize_episode(ep: dict[str, Any]) -> dict[str, Any]:
 
 
 class TVmazeMetadataService:
-    """Asynchronous client for the open TVmaze API with short TTL caching."""
+    """Asynchronous client for TVmaze API backed by shared connection pool & TTL cache."""
 
     def __init__(self, ttl_seconds: int = 600) -> None:
-        self._ttl = ttl_seconds
-        self._cache: dict[str, tuple[float, Any]] = {}
-        self._client = httpx.AsyncClient(
-            base_url=TVMAZE_BASE,
-            timeout=httpx.Timeout(12.0, connect=6.0),
-            headers={"Accept": "application/json", "User-Agent": "CineGlass/1.0"},
-        )
+        self._cache = TTLCache(max_entries=320, default_ttl=ttl_seconds)
 
     async def close(self) -> None:
-        await self._client.aclose()
+        # Shared pool closed centrally in app lifespan
+        return None
 
-    def _get_cached(self, key: str) -> Any:
-        entry = self._cache.get(key)
-        if not entry:
-            return None
-        expires_at, payload = entry
-        if time.monotonic() > expires_at:
-            self._cache.pop(key, None)
-            return None
-        return payload
-
-    def _set_cached(self, key: str, payload: Any) -> Any:
-        self._cache[key] = (time.monotonic() + self._ttl, payload)
-        return payload
-
-    async def search_shows(self, query: str, limit: int = 16) -> list[dict[str, Any]]:
+    async def search_shows(self, query: str, limit: int = 12) -> list[dict[str, Any]]:
         clean_q = query.strip()
         if not clean_q:
             return []
-        cache_key = f"search:{clean_q.lower()}:{limit}"
-        cached = self._get_cached(cache_key)
+        cache_key = f"tvmaze:search:{clean_q.lower()}:{limit}"
+        cached = self._cache.get(cache_key)
         if cached is not None:
             return cached
 
-        resp = await self._client.get("/search/shows", params={"q": clean_q})
+        client = get_http_client()
+        resp = await client.get(f"{TVMAZE_BASE}/search/shows", params={"q": clean_q})
         resp.raise_for_status()
         items = resp.json()
         results = [
@@ -110,20 +94,19 @@ class TVmazeMetadataService:
             for item in items[:limit]
             if isinstance(item, dict) and item.get("show")
         ]
-        return self._set_cached(cache_key, results)
+        return self._cache.set(cache_key, results)
 
     async def get_catalog(self) -> dict[str, Any]:
-        cache_key = "catalog:home"
-        cached = self._get_cached(cache_key)
+        cache_key = "tvmaze:catalog:home"
+        cached = self._cache.get(cache_key)
         if cached is not None:
             return cached
 
-        # Fetch page 0 of TVmaze index (high-signal acclaimed shows) and web schedule
-        shows_resp = await self._client.get("/shows", params={"page": 0})
+        client = get_http_client()
+        shows_resp = await client.get(f"{TVMAZE_BASE}/shows", params={"page": 0})
         shows_resp.raise_for_status()
         raw_shows: list[dict[str, Any]] = shows_resp.json()
 
-        # Sort by TVmaze rating & image presence for an Apple TV+ style curated front page
         with_images = [
             _normalize_show(s)
             for s in raw_shows
@@ -150,16 +133,17 @@ class TVmazeMetadataService:
                 {"id": "comedy", "title": "كوميديا", "items": comedy},
             ],
         }
-        return self._set_cached(cache_key, payload)
+        return self._cache.set(cache_key, payload)
 
     async def get_show_details(self, tvmaze_id: int) -> dict[str, Any]:
-        cache_key = f"show:{tvmaze_id}"
-        cached = self._get_cached(cache_key)
+        cache_key = f"tvmaze:show:{tvmaze_id}"
+        cached = self._cache.get(cache_key)
         if cached is not None:
             return cached
 
-        resp = await self._client.get(
-            f"/shows/{tvmaze_id}",
+        client = get_http_client()
+        resp = await client.get(
+            f"{TVMAZE_BASE}/shows/{tvmaze_id}",
             params=[("embed[]", "seasons"), ("embed[]", "episodes"), ("embed[]", "cast")],
         )
         resp.raise_for_status()
@@ -204,4 +188,4 @@ class TVmazeMetadataService:
             "episodes": episodes,
             "cast": cast,
         }
-        return self._set_cached(cache_key, payload)
+        return self._cache.set(cache_key, payload)

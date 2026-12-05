@@ -14,6 +14,8 @@ from urllib.parse import urlencode
 
 import httpx
 
+from backend.cache import TTLCache
+
 DEFAULT_MOVIEBOX_URL = os.environ.get("MOVIEBOX_API_URL", "http://127.0.0.1:8001").rstrip("/")
 DEFAULT_MOVIEBOX_DIR = os.environ.get(
     "MOVIEBOX_API_DIR",
@@ -75,8 +77,10 @@ class MovieboxBridge:
     def __init__(self, base_url: str = DEFAULT_MOVIEBOX_URL) -> None:
         self.base_url = base_url.rstrip("/")
         self._process: Optional[subprocess.Popen[bytes]] = None
+        self._stream_cache = TTLCache(max_entries=256, default_ttl=300)
         self._client = httpx.AsyncClient(
-            timeout=httpx.Timeout(22.0, connect=4.0),
+            limits=httpx.Limits(max_connections=64, max_keepalive_connections=16),
+            timeout=httpx.Timeout(18.0, connect=4.0),
             headers={"Accept": "application/json", "User-Agent": "CineGlass/1.0"},
         )
 
@@ -321,6 +325,11 @@ class MovieboxBridge:
         season: Optional[int] = None,
         episode: Optional[int] = None,
     ) -> dict[str, Any]:
+        cache_key = f"mb:{title.lower()}:{media_type}:{subject_id or ''}:s{season or 0}e{episode or 0}"
+        cached = self._stream_cache.get(cache_key)
+        if cached is not None:
+            return cached
+
         healthy = await self.is_healthy()
         if not healthy:
             return {
@@ -366,7 +375,7 @@ class MovieboxBridge:
         if isinstance(captions_res, httpx.Response) and captions_res.status_code < 400:
             captions = self._extract_captions(captions_res.json())
 
-        return {
+        payload = {
             "ready": len(streams) > 0,
             "bridge_connected": True,
             "reason": "ok" if streams else "no_streams_returned",
@@ -375,3 +384,6 @@ class MovieboxBridge:
             "streams": streams,
             "captions": captions,
         }
+        if streams:
+            self._stream_cache.set(cache_key, payload)
+        return payload

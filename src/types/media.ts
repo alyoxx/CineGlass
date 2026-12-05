@@ -1,10 +1,12 @@
-export type MediaType = 'series' | 'movie';
+export type MediaType = 'series' | 'movie' | 'anime';
 
 export interface MediaItem {
   id: string;
   tvmaze_id: number | null;
+  anilist_id?: number | null;
   subject_id: string | null;
   title: string;
+  romaji_title?: string;
   media_type: MediaType;
   year: string | null;
   rating: number | null;
@@ -12,11 +14,13 @@ export interface MediaItem {
   language?: string;
   status?: string;
   runtime?: number | null;
+  episodes_count?: number | null;
   network?: string | null;
   poster: string | null;
   poster_medium?: string | null;
+  banner?: string | null;
   summary: string;
-  source: 'tvmaze' | 'moviebox';
+  source: 'tvmaze' | 'moviebox' | 'anilist';
 }
 
 export interface Season {
@@ -24,9 +28,9 @@ export interface Season {
   number: number;
   name: string;
   episodeOrder: number | null;
-  premiereDate: string | null;
-  poster: string | null;
-  summary: string;
+  premiereDate?: string | null;
+  poster?: string | null;
+  summary?: string;
 }
 
 export interface Episode {
@@ -73,8 +77,8 @@ export interface ResolveResponse {
   ready: boolean;
   bridge_connected: boolean;
   reason: string;
-  moviebox_url: string;
-  subject_id: string | null;
+  moviebox_url?: string;
+  subject_id?: string | null;
   streams: ResolvedStream[];
   captions: ResolvedCaption[];
 }
@@ -87,6 +91,7 @@ export interface CatalogCollection {
 
 export interface CatalogResponse {
   featured: MediaItem | null;
+  hero_items?: MediaItem[];
   trending: MediaItem[];
   collections: CatalogCollection[];
   bridge_connected: boolean;

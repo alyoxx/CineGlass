@@ -38,9 +38,17 @@ interface DetailSheetProps {
 const POSTER_FALLBACK = '/src/assets/images/cineglass_poster_fallback_1796438086924.jpg';
 const HERO_FALLBACK = '/src/assets/images/cineglass_hero_backdrop_1796438085924.jpg';
 
+function typeLabel(type: MediaItem['media_type']) {
+  if (type === 'movie') return 'فيلم';
+  if (type === 'anime') return 'أنمي';
+  return 'مسلسل';
+}
+
 export function DetailSheet({ item, onClose, onPlay }: DetailSheetProps) {
   const [details, setDetails] = useState<ShowDetails | null>(null);
-  const [loadingDetails, setLoadingDetails] = useState(Boolean(item.tvmaze_id));
+  const [loadingDetails, setLoadingDetails] = useState(
+    Boolean(item.tvmaze_id || item.anilist_id)
+  );
   const [activeSeason, setActiveSeason] = useState<number>(1);
   const [selectedEpisode, setSelectedEpisode] = useState<Episode | null>(null);
 
@@ -66,7 +74,14 @@ export function DetailSheet({ item, onClose, onPlay }: DetailSheetProps) {
   }, [onClose]);
 
   useEffect(() => {
-    if (!item.tvmaze_id) {
+    const endpoint =
+      item.media_type === 'anime' && item.anilist_id
+        ? `/api/anime/${item.anilist_id}`
+        : item.tvmaze_id
+          ? `/api/show/${item.tvmaze_id}`
+          : null;
+
+    if (!endpoint) {
       setDetails(null);
       setLoadingDetails(false);
       return;
@@ -74,12 +89,11 @@ export function DetailSheet({ item, onClose, onPlay }: DetailSheetProps) {
 
     const controller = new AbortController();
     setLoadingDetails(true);
-    fetch(`/api/show/${item.tvmaze_id}`, { signal: controller.signal })
+    fetch(endpoint, { signal: controller.signal })
       .then((res) => (res.ok ? res.json() : null))
       .then((data: ShowDetails | null) => {
         if (!data) return;
         setDetails(data);
-        // Resume on the last watched season/episode if available
         const lastWatched = getLatestSeriesProgress(item.id);
         const preferredSeason =
           lastWatched?.season ?? data.seasons?.[0]?.number ?? data.episodes?.[0]?.season ?? 1;
@@ -99,7 +113,7 @@ export function DetailSheet({ item, onClose, onPlay }: DetailSheetProps) {
       .finally(() => setLoadingDetails(false));
 
     return () => controller.abort();
-  }, [item.id, item.tvmaze_id]);
+  }, [item.id, item.tvmaze_id, item.anilist_id, item.media_type]);
 
   const seasonNumbers = useMemo(() => {
     if (!details) return [];
@@ -113,14 +127,16 @@ export function DetailSheet({ item, onClose, onPlay }: DetailSheetProps) {
     return details.episodes.filter((ep) => ep.season === activeSeason);
   }, [details, activeSeason]);
 
+  const isEpisodic = item.media_type === 'series' || item.media_type === 'anime';
+
   const currentPlaybackKey = useMemo(
     () =>
       buildPlaybackKey(
         item.id,
-        item.media_type === 'series' ? selectedEpisode?.season : null,
-        item.media_type === 'series' ? selectedEpisode?.number : null
+        isEpisodic ? selectedEpisode?.season : null,
+        isEpisodic ? selectedEpisode?.number : null
       ),
-    [item.id, item.media_type, selectedEpisode]
+    [item.id, isEpisodic, selectedEpisode]
   );
 
   const savedProgress = useMemo(() => {
@@ -128,28 +144,38 @@ export function DetailSheet({ item, onClose, onPlay }: DetailSheetProps) {
     return getPlaybackProgress(currentPlaybackKey);
   }, [currentPlaybackKey, progressTick]);
 
-  // Background stream & subtitle resolution whenever selection changes
+  // Background stream resolution (anicli-api for Anime, Moviebox-API for Series/Movies)
   useEffect(() => {
-    const isSeries = item.media_type === 'series';
-    if (isSeries && item.tvmaze_id && !selectedEpisode) {
+    if (isEpisodic && (item.tvmaze_id || item.anilist_id) && !selectedEpisode) {
       return;
     }
 
     const controller = new AbortController();
     setResolving(true);
 
-    const params = new URLSearchParams({
-      title: item.title,
-      media_type: item.media_type,
-    });
-    if (item.year) params.set('year', item.year);
-    if (item.subject_id) params.set('subject_id', item.subject_id);
-    if (isSeries && selectedEpisode) {
-      params.set('season', String(selectedEpisode.season));
-      params.set('episode', String(selectedEpisode.number));
+    let url = '';
+    if (item.media_type === 'anime') {
+      const params = new URLSearchParams({
+        title: item.title,
+        episode: String(selectedEpisode?.number ?? 1),
+      });
+      if (item.romaji_title) params.set('romaji', item.romaji_title);
+      url = `/api/anime/resolve?${params.toString()}`;
+    } else {
+      const params = new URLSearchParams({
+        title: item.title,
+        media_type: item.media_type,
+      });
+      if (item.year) params.set('year', item.year);
+      if (item.subject_id) params.set('subject_id', item.subject_id);
+      if (item.media_type === 'series' && selectedEpisode) {
+        params.set('season', String(selectedEpisode.season));
+        params.set('episode', String(selectedEpisode.number));
+      }
+      url = `/api/resolve?${params.toString()}`;
     }
 
-    fetch(`/api/resolve?${params.toString()}`, { signal: controller.signal })
+    fetch(url, { signal: controller.signal })
       .then((res) => (res.ok ? res.json() : null))
       .then((data: ResolveResponse | null) => {
         setResolveData(data);
@@ -162,10 +188,11 @@ export function DetailSheet({ item, onClose, onPlay }: DetailSheetProps) {
       .finally(() => setResolving(false));
 
     return () => controller.abort();
-  }, [item, selectedEpisode]);
+  }, [item, selectedEpisode, isEpisodic]);
 
   const display = details ?? item;
   const posterUrl = display.poster || display.poster_medium || POSTER_FALLBACK;
+  const bannerUrl = display.banner || display.poster || HERO_FALLBACK;
 
   const handlePlayResolved = (restart = false) => {
     if (!resolveData?.ready || resolveData.streams.length === 0) return;
@@ -173,8 +200,11 @@ export function DetailSheet({ item, onClose, onPlay }: DetailSheetProps) {
       clearPlaybackProgress(currentPlaybackKey);
     }
     const epLabel = selectedEpisode
-      ? `الموسم ${selectedEpisode.season} · الحلقة ${selectedEpisode.number} — ${selectedEpisode.name}`
+      ? item.media_type === 'anime'
+        ? `الحلقة ${selectedEpisode.number} — ${selectedEpisode.name}`
+        : `الموسم ${selectedEpisode.season} · الحلقة ${selectedEpisode.number} — ${selectedEpisode.name}`
       : display.year || undefined;
+
     onPlay({
       playbackKey: currentPlaybackKey,
       itemId: item.id,
@@ -222,7 +252,7 @@ export function DetailSheet({ item, onClose, onPlay }: DetailSheetProps) {
       episode: selectedEpisode?.number,
       title: display.title,
       subtitle: selectedEpisode
-        ? `الموسم ${selectedEpisode.season} · الحلقة ${selectedEpisode.number}`
+        ? `الحلقة ${selectedEpisode.number}`
         : undefined,
       streams: [stream],
       captions,
@@ -235,24 +265,24 @@ export function DetailSheet({ item, onClose, onPlay }: DetailSheetProps) {
       role="dialog"
       aria-modal="true"
       aria-label={display.title}
-      className="fixed inset-0 z-40 overflow-y-auto bg-black/85 backdrop-blur-xl p-0 sm:p-6 md:p-8"
+      className="fixed inset-0 z-40 overflow-y-auto bg-black/88 backdrop-blur-xl p-0 sm:p-6 md:p-8"
     >
-      <div className="glass-surface relative mx-auto min-h-screen sm:min-h-0 w-full max-w-[1120px] overflow-hidden sm:rounded-3xl shadow-2xl shadow-black/70">
-        {/* Atmospheric blurred header backdrop */}
-        <div className="relative h-52 sm:h-80 w-full overflow-hidden bg-zinc-950">
+      <div className="glass-surface relative mx-auto min-h-screen sm:min-h-0 w-full max-w-[1120px] overflow-hidden sm:rounded-3xl shadow-2xl shadow-black/80">
+        {/* Atmospheric backdrop */}
+        <div className="relative h-52 sm:h-72 w-full overflow-hidden bg-black">
           <img
-            src={display.poster || HERO_FALLBACK}
+            src={bannerUrl}
             alt=""
             aria-hidden="true"
             referrerPolicy="no-referrer"
             onError={(e) => {
               e.currentTarget.src = HERO_FALLBACK;
             }}
-            className="h-full w-full object-cover opacity-40 blur-md scale-105"
+            className="h-full w-full object-cover opacity-50 scale-105"
           />
           <div
             aria-hidden="true"
-            className="absolute inset-0 bg-gradient-to-t from-[#12141b] via-[#12141b]/65 to-black/30"
+            className="absolute inset-0 bg-gradient-to-t from-[#101116] via-[#101116]/65 to-black/25"
           />
           <button
             type="button"
@@ -266,10 +296,10 @@ export function DetailSheet({ item, onClose, onPlay }: DetailSheetProps) {
         </div>
 
         {/* Main Content */}
-        <div className="relative -mt-24 sm:-mt-32 px-4 pb-10 sm:px-10">
+        <div className="relative -mt-24 sm:-mt-28 px-4 pb-10 sm:px-10">
           <div className="flex flex-col md:flex-row gap-5 sm:gap-8 items-start">
             {/* Poster */}
-            <div className="w-32 sm:w-52 shrink-0 overflow-hidden rounded-2xl border border-white/15 bg-zinc-900 shadow-2xl">
+            <div className="w-32 sm:w-48 shrink-0 overflow-hidden rounded-2xl border border-white/15 bg-zinc-900 shadow-2xl">
               <img
                 src={posterUrl}
                 alt={display.title}
@@ -282,14 +312,14 @@ export function DetailSheet({ item, onClose, onPlay }: DetailSheetProps) {
             </div>
 
             {/* Metadata & Actions */}
-            <div className="flex-1 min-w-0 md:pt-14 w-full">
+            <div className="flex-1 min-w-0 md:pt-12 w-full">
               <h1 className="font-display text-2xl sm:text-4xl font-semibold tracking-tight text-white [text-wrap:balance]">
                 {display.title}
               </h1>
 
               {/* Unboxed typographic metadata */}
               <div className="mt-2.5 flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs sm:text-sm text-zinc-300 tabular-nums">
-                <span>{display.media_type === 'movie' ? 'فيلم' : 'مسلسل'}</span>
+                <span>{typeLabel(display.media_type)}</span>
                 {display.year && (
                   <>
                     <span aria-hidden="true">·</span>
@@ -333,7 +363,11 @@ export function DetailSheet({ item, onClose, onPlay }: DetailSheetProps) {
                 {resolving ? (
                   <div className="inline-flex min-h-[44px] items-center gap-2.5 rounded-xl bg-white/[0.08] border border-white/10 px-5 py-3 text-sm text-zinc-200">
                     <Loader2 className="h-4 w-4 animate-spin text-amber-400" />
-                    <span>جارٍ تجهيز رابط الفيديو والترجمات...</span>
+                    <span>
+                      {item.media_type === 'anime'
+                        ? 'جارٍ استخراج أفضل بث للأنمي عبر anicli-api...'
+                        : 'جارٍ تجهيز رابط الفيديو والترجمات...'}
+                    </span>
                   </div>
                 ) : resolveData?.ready ? (
                   <>
@@ -365,16 +399,20 @@ export function DetailSheet({ item, onClose, onPlay }: DetailSheetProps) {
                       {resolveData.streams[0]?.quality}
                       {resolveData.captions.length > 0
                         ? ` · ${resolveData.captions.length} مسارات ترجمة جاهزة`
-                        : ' · بث مباشر جاهز'}
+                        : ' · بث جاهز عبر الوسيط'}
                     </span>
                   </>
                 ) : (
                   <div className="w-full rounded-2xl bg-white/[0.04] border border-white/[0.08] p-4">
                     <div className="flex flex-wrap items-center justify-between gap-3">
                       <p className="text-xs sm:text-sm text-zinc-300 leading-relaxed">
-                        {resolveData?.bridge_connected === false
-                          ? 'بيانات العمل مجلوبة بنجاح من TVmaze، ولكن خدمة Moviebox-API غير متصلة حالياً لاستخراج روابط البث.'
-                          : 'لم يتم العثور على رابط بث مطابق لهذا العمل في Moviebox-API.'}
+                        {item.media_type === 'anime'
+                          ? resolveData?.bridge_connected === false
+                            ? 'بيانات الأنمي مجلوبة من AniList، ويعمل محرك استخراج البث anicli-api عند تشغيل خادم FastAPI على المنفذ 8000.'
+                            : 'لم يتوفر مصدر بث مباشر لهذه الحلقة عبر مستخرجات anicli-api.'
+                          : resolveData?.bridge_connected === false
+                            ? 'بيانات العمل مجلوبة بنجاح من TVmaze، ولكن خدمة Moviebox-API غير متصلة حالياً لاستخراج روابط البث.'
+                            : 'لم يتم العثور على رابط بث مطابق لهذا العمل في Moviebox-API.'}
                       </p>
                       <button
                         type="button"
@@ -400,7 +438,7 @@ export function DetailSheet({ item, onClose, onPlay }: DetailSheetProps) {
                           value={customStreamUrl}
                           onChange={(e) => setCustomStreamUrl(e.target.value)}
                           placeholder="https://.../video.m3u8 or .mp4"
-                          className="min-h-[44px] rounded-xl bg-black/40 border border-white/10 px-3.5 py-2.5 text-xs text-white placeholder:text-zinc-500 focus:border-amber-400/50 focus:outline-none"
+                          className="min-h-[44px] rounded-xl bg-black/50 border border-white/10 px-3.5 py-2.5 text-xs text-white placeholder:text-zinc-500 focus:border-amber-400/50 focus:outline-none"
                         />
                         <input
                           type="url"
@@ -408,7 +446,7 @@ export function DetailSheet({ item, onClose, onPlay }: DetailSheetProps) {
                           value={customSubtitleUrl}
                           onChange={(e) => setCustomSubtitleUrl(e.target.value)}
                           placeholder="اختياري: رابط ترجمة .srt أو .vtt"
-                          className="min-h-[44px] rounded-xl bg-black/40 border border-white/10 px-3.5 py-2.5 text-xs text-white placeholder:text-zinc-500 focus:border-amber-400/50 focus:outline-none"
+                          className="min-h-[44px] rounded-xl bg-black/50 border border-white/10 px-3.5 py-2.5 text-xs text-white placeholder:text-zinc-500 focus:border-amber-400/50 focus:outline-none"
                         />
                         <div className="sm:col-span-2 flex justify-end">
                           <button
@@ -432,14 +470,14 @@ export function DetailSheet({ item, onClose, onPlay }: DetailSheetProps) {
           </div>
 
           {/* Seasons & Episodes Section */}
-          {item.media_type === 'series' && (
+          {isEpisodic && (
             <div className="mt-8 sm:mt-10 border-t border-white/[0.08] pt-6 sm:pt-8">
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
                 <h2 className="font-display text-lg font-semibold text-white">
-                  المواسم والحلقات
+                  {item.media_type === 'anime' ? 'الحلقات' : 'المواسم والحلقات'}
                 </h2>
 
-                {seasonNumbers.length > 0 && (
+                {seasonNumbers.length > 1 && (
                   <div className="flex items-center gap-1.5 overflow-x-auto rounded-xl bg-white/[0.04] p-1 border border-white/[0.07]">
                     {seasonNumbers.map((num) => {
                       const active = activeSeason === num;
@@ -468,11 +506,11 @@ export function DetailSheet({ item, onClose, onPlay }: DetailSheetProps) {
 
               {loadingDetails ? (
                 <div className="py-10 text-center text-sm text-zinc-400">
-                  جارٍ تحميل قائمة الحلقات من TVmaze...
+                  جارٍ تحميل قائمة الحلقات...
                 </div>
               ) : seasonEpisodes.length === 0 ? (
                 <div className="py-10 text-center text-sm text-zinc-400">
-                  لا تتوفر حلقات مسجلة لهذا الموسم.
+                  لا تتوفر حلقات مسجلة حالياً.
                 </div>
               ) : (
                 <div className="mt-5 grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
@@ -542,7 +580,9 @@ export function DetailSheet({ item, onClose, onPlay }: DetailSheetProps) {
           {/* Cast strip */}
           {details?.cast && details.cast.length > 0 && (
             <div className="mt-8 sm:mt-10 border-t border-white/[0.08] pt-6 sm:pt-8">
-              <h2 className="font-display text-lg font-semibold text-white">طاقم التمثيل</h2>
+              <h2 className="font-display text-lg font-semibold text-white">
+                {item.media_type === 'anime' ? 'الشخصيات الرئيسية' : 'طاقم التمثيل'}
+              </h2>
               <div className="mt-4 grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-6 gap-4">
                 {details.cast.slice(0, 6).map((member) => (
                   <div key={`${member.name}-${member.character}`} className="flex items-center gap-3">

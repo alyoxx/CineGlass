@@ -75,7 +75,9 @@ export function MediaCard({ item, onSelect, progressOverride }: MediaCardProps) 
               ? progressOverride.label
               : item.media_type === 'movie'
                 ? 'فيلم'
-                : 'مسلسل'}
+                : item.media_type === 'anime'
+                  ? 'أنمي'
+                  : 'مسلسل'}
           </span>
           {item.year && (
             <>

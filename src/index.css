@@ -11,8 +11,8 @@
 
   body {
     font-family: var(--font-sans);
-    background-color: #06070a;
-    color: #f4f4f6;
+    background-color: #000000;
+    color: #f5f5f7;
     overflow-x: hidden;
   }
 
@@ -31,29 +31,29 @@
   }
 }
 
-/* Apple TV+ / macOS Frosted Glass surfaces */
+/* Apple TV True Black & Obsidian Frosted Glass */
 .glass-surface {
-  background: rgba(20, 22, 29, 0.72);
-  backdrop-filter: blur(28px) saturate(160%);
-  -webkit-backdrop-filter: blur(28px) saturate(160%);
-  border: 1px solid rgba(255, 255, 255, 0.09);
+  background: rgba(16, 17, 22, 0.72);
+  backdrop-filter: blur(28px) saturate(170%);
+  -webkit-backdrop-filter: blur(28px) saturate(170%);
+  border: 1px solid rgba(255, 255, 255, 0.08);
 }
 
 .glass-elevated {
-  background: rgba(28, 30, 39, 0.82);
-  backdrop-filter: blur(36px) saturate(180%);
-  -webkit-backdrop-filter: blur(36px) saturate(180%);
-  border: 1px solid rgba(255, 255, 255, 0.13);
+  background: rgba(24, 25, 32, 0.84);
+  backdrop-filter: blur(36px) saturate(185%);
+  -webkit-backdrop-filter: blur(36px) saturate(185%);
+  border: 1px solid rgba(255, 255, 255, 0.12);
 }
 
-/* Plyr Cinema Theme Overrides */
+/* Plyr Apple TV Cinema Theme */
 .cineglass-player-shell {
   --plyr-color-main: #f59e0b;
-  --plyr-video-background: #050507;
-  --plyr-menu-background: rgba(18, 20, 27, 0.94);
-  --plyr-menu-color: #f4f4f6;
-  --plyr-tooltip-background: rgba(18, 20, 27, 0.95);
-  --plyr-tooltip-color: #f4f4f6;
+  --plyr-video-background: #000000;
+  --plyr-menu-background: rgba(16, 17, 22, 0.94);
+  --plyr-menu-color: #f5f5f7;
+  --plyr-tooltip-background: rgba(16, 17, 22, 0.95);
+  --plyr-tooltip-color: #f5f5f7;
   --plyr-font-family: var(--font-sans);
 }
 
@@ -68,10 +68,9 @@
   object-fit: contain;
 }
 
-/* Subtle custom scrollbar */
 ::-webkit-scrollbar {
-  width: 8px;
-  height: 8px;
+  width: 6px;
+  height: 6px;
 }
 
 ::-webkit-scrollbar-track {

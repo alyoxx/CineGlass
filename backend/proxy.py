@@ -1,4 +1,4 @@
-"""CORS-free video stream proxy (MP4 Range + HLS M3U8 rewrite) & SRT-to-WebVTT converter."""
+"""CORS-free pooled video stream proxy (MP4 Range + HLS M3U8 rewrite) & SRT-to-WebVTT converter."""
 
 from __future__ import annotations
 
@@ -12,12 +12,18 @@ import httpx
 from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import Response, StreamingResponse
 
+from backend.http_pool import get_http_client
+
 router = APIRouter(prefix="/api/proxy", tags=["proxy"])
 
 _SRT_TIMESTAMP_RE = re.compile(
     r"(\d{1,2}:\d{2}:\d{2}),(\d{3})\s*-->\s*(\d{1,2}:\d{2}:\d{2}),(\d{3})"
 )
 _BLOCKED_HOSTNAMES = {"localhost", "metadata.google.internal"}
+_DEFAULT_UA = (
+    "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 "
+    "Chrome/128.0.0.0 Safari/537.36"
+)
 
 
 def validate_external_url(raw_url: str) -> str:
@@ -27,14 +33,13 @@ def validate_external_url(raw_url: str) -> str:
         raise HTTPException(status_code=400, detail="Invalid upstream URL")
 
     hostname = parsed.hostname.lower()
-    if hostname in _BLOCKED_HOSTNAMES:
+    if hostname in _BLOCKED_HOSTNAMES or hostname.endswith(".local"):
         raise HTTPException(status_code=403, detail="Blocked upstream host")
 
     try:
         resolved_ips = socket.getaddrinfo(hostname, None)
-        for family, _, _, _, sockaddr in resolved_ips:
-            ip_str = sockaddr[0]
-            ip_obj = ipaddress.ip_address(ip_str)
+        for _, _, _, _, sockaddr in resolved_ips:
+            ip_obj = ipaddress.ip_address(sockaddr[0])
             if (
                 ip_obj.is_private
                 or ip_obj.is_loopback
@@ -43,8 +48,8 @@ def validate_external_url(raw_url: str) -> str:
                 or ip_obj.is_reserved
             ):
                 raise HTTPException(status_code=403, detail="Blocked private network address")
-    except socket.gaierror:
-        raise HTTPException(status_code=400, detail="Unable to resolve upstream host")
+    except socket.gaierror as exc:
+        raise HTTPException(status_code=400, detail="Unable to resolve upstream host") from exc
 
     return raw_url
 
@@ -73,7 +78,6 @@ def convert_srt_to_vtt(raw_bytes: bytes) -> str:
         lines = [line for line in block.split("\n") if line.strip() != ""]
         if not lines:
             continue
-        # Remove numeric cue index line if present
         if lines[0].strip().isdigit() and len(lines) > 1:
             lines = lines[1:]
         lines[0] = _SRT_TIMESTAMP_RE.sub(r"\1.\2 --> \3.\4", lines[0])
@@ -83,7 +87,13 @@ def convert_srt_to_vtt(raw_bytes: bytes) -> str:
     return "\n".join(vtt_cues)
 
 
-def rewrite_m3u8_manifest(manifest_text: str, base_url: str, referer: Optional[str], cookie: Optional[str]) -> str:
+def rewrite_m3u8_manifest(
+    manifest_text: str,
+    base_url: str,
+    referer: Optional[str],
+    cookie: Optional[str],
+    ua: Optional[str],
+) -> str:
     """Rewrite relative and absolute URIs inside HLS manifests to route through /api/proxy/stream."""
     output_lines: list[str] = []
 
@@ -94,6 +104,8 @@ def rewrite_m3u8_manifest(manifest_text: str, base_url: str, referer: Optional[s
             params["referer"] = referer
         if cookie:
             params["cookie"] = cookie
+        if ua:
+            params["ua"] = ua
         return f"/api/proxy/stream?{urlencode(params)}"
 
     uri_attr_re = re.compile(r'URI="([^"]+)"')
@@ -112,14 +124,21 @@ def rewrite_m3u8_manifest(manifest_text: str, base_url: str, referer: Optional[s
 
 
 @router.get("/subtitle")
-async def proxy_subtitle(url: str = Query(..., description="Upstream SRT or VTT subtitle URL")) -> Response:
+async def proxy_subtitle(
+    url: str = Query(..., description="Upstream SRT or VTT subtitle URL"),
+    referer: Optional[str] = Query(default=None),
+) -> Response:
     safe_url = validate_external_url(url)
-    async with httpx.AsyncClient(follow_redirects=True, timeout=15.0) as client:
-        try:
-            upstream = await client.get(safe_url, headers={"User-Agent": "CineGlass/1.0"})
-            upstream.raise_for_status()
-        except httpx.HTTPError as exc:
-            raise HTTPException(status_code=502, detail=f"Subtitle fetch failed: {exc}") from exc
+    client = get_http_client()
+    headers = {"User-Agent": _DEFAULT_UA}
+    if referer:
+        headers["Referer"] = referer
+
+    try:
+        upstream = await client.get(safe_url, headers=headers)
+        upstream.raise_for_status()
+    except httpx.HTTPError as exc:
+        raise HTTPException(status_code=502, detail=f"Subtitle fetch failed: {exc}") from exc
 
     vtt_payload = convert_srt_to_vtt(upstream.content)
     return Response(
@@ -138,10 +157,11 @@ async def proxy_stream(
     url: str = Query(..., description="Upstream MP4 or M3U8 stream URL"),
     referer: Optional[str] = Query(default=None),
     cookie: Optional[str] = Query(default=None),
+    ua: Optional[str] = Query(default=None),
 ) -> Response:
     safe_url = validate_external_url(url)
     upstream_headers: dict[str, str] = {
-        "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 Chrome/128.0.0.0 Safari/537.36",
+        "User-Agent": ua or _DEFAULT_UA,
     }
     if referer:
         upstream_headers["Referer"] = referer
@@ -150,7 +170,7 @@ async def proxy_stream(
     if range_hdr := request.headers.get("range"):
         upstream_headers["Range"] = range_hdr
 
-    client = httpx.AsyncClient(follow_redirects=True, timeout=httpx.Timeout(30.0, connect=8.0))
+    client = get_http_client()
     req = client.build_request("GET", safe_url, headers=upstream_headers)
     upstream = await client.send(req, stream=True)
 
@@ -160,8 +180,13 @@ async def proxy_stream(
     if is_hls:
         raw_bytes = await upstream.aread()
         await upstream.aclose()
-        await client.aclose()
-        rewritten = rewrite_m3u8_manifest(raw_bytes.decode("utf-8", errors="replace"), str(upstream.url), referer, cookie)
+        rewritten = rewrite_m3u8_manifest(
+            raw_bytes.decode("utf-8", errors="replace"),
+            str(upstream.url),
+            referer,
+            cookie,
+            ua,
+        )
         return Response(
             content=rewritten,
             status_code=upstream.status_code,
@@ -180,7 +205,6 @@ async def proxy_stream(
                 yield chunk
         finally:
             await upstream.aclose()
-            await client.aclose()
 
     return StreamingResponse(
         _stream_chunks(),
